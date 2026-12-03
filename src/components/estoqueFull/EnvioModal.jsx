@@ -89,7 +89,7 @@ export default function EnvioModal({ open, envio, titulos, onClose, onSalvar, on
               <input id="e-mod" list="e-modalidades" className={campoCls} value={form.modalidade} onChange={set('modalidade')} />
               <datalist id="e-modalidades">{MODALIDADES.map((m) => <option key={m} value={m} />)}</datalist>
             </Campo>
-            <Campo id="e-cd" label="CD de destino"><input id="e-cd" className={campoCls} value={form.cd_destino} onChange={set('cd_destino')} placeholder="CD 300" /></Campo>
+            <Campo id="e-cd" label="CD de destino"><input id="e-cd" className={campoCls} value={form.cd_destino} onChange={set('cd_destino')} placeholder="CD 300 (o número do CD)" /></Campo>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Campo id="e-data" label="Data de abastecimento"><input id="e-data" type="date" className={campoCls} value={form.data_abastecimento} onChange={set('data_abastecimento')} /></Campo>

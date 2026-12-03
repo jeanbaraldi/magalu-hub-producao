@@ -1,86 +1,140 @@
 import { describe, it, expect } from 'vitest'
 import {
-  mapEnvio, montarEstoqueFull, resumoEstoqueFull, filtrarEstoqueFull,
+  mapEnvio, mapFoto, montarEstoqueFull, resumoEstoqueFull, filtrarEstoqueFull, saidasDoFull,
+  lerPlanilhaFull, dataDaPlanilha, cdDoTexto,
   validarEnvio, envioParaForm, lerLinhasColadas, localBrtParaIso, isoParaLocalBrt,
 } from './estoqueFull.mapper'
 
-const T0 = '2026-12-01T09:15:00.000Z'
-const T1 = '2026-12-02T09:15:00.000Z'
-const T2 = '2026-12-03T09:15:00.000Z'
+const T0 = '2026-12-01T15:00:00.000Z'
+const T1 = '2026-12-02T15:00:00.000Z'
+const T2 = '2026-12-03T15:00:00.000Z'
+const AGORA = new Date('2026-12-03T18:00:00.000Z')
 
-const mov = (sku, branch_id, before, after, observed_at, kind = 'mudanca') => ({
-  sku, branch_id, branch_name: null, type: 'AVAILABLE', before, after, delta: after - (before ?? 0), kind, observed_at,
+const foto = (id, lido_em, itens) => mapFoto({
+  id, lido_em,
+  full_foto_itens: itens.map(([sku, a_venda, bloqueado = 0, em_transito = 0]) => ({ sku, a_venda, bloqueado, em_transito, titulo: `Produto ${sku}` })),
 })
-const saldo = (sku, branch_id, quantity, read_at = T2) => ({ sku, branch_id, branch_name: null, type: 'AVAILABLE', quantity, read_at })
-const pedido = (id, sku, qtd, purchased_at, status = 'approved') => ({
-  order_id: id, status, purchased_at,
-  payload: { deliveries: [{ status: 'approved', items: [{ info: { sku }, quantity: qtd, unit_price: { value: 1000, normalizer: 100 } }] }] },
-})
-const envio = (codigo, disponivel_em, itens) => mapEnvio({ id: codigo, codigo, cd_destino: 'CD 300', disponivel_em, full_envio_itens: itens })
 
-describe('estoqueFull: conta do extrato', () => {
-  it('inicial + abastecimento − vendas bate com o informado', () => {
+// Entrega no formato medido em 03/12/2026 (payload cru de /seller/v1/orders).
+const entrega = (sku, qtd, { full = true, cd = '300', status = 'approved', shipped = false, returns = [] } = {}) => ({
+  status,
+  branch: { external_id: cd },
+  returns,
+  shipping: {
+    provider: { extras: { is_fulfillment: full } },
+    logistic_network: { id: full ? 'fulfillment' : 'postagem' },
+    ...(shipped ? { shipped_at: '2026-12-02T04:00:00Z' } : {}),
+  },
+  items: [{ info: { sku }, quantity: qtd }],
+})
+const pedido = (code, purchased_at, entregas, status = 'approved') => ({ order_id: `id-${code}`, status, purchased_at, payload: { code, deliveries: entregas } })
+const envio = (codigo, disponivel_em, itens, cd_destino = 'CD 300') => mapEnvio({ id: codigo, codigo, cd_destino, disponivel_em, full_envio_itens: itens })
+
+describe('estoqueFull: saídas do Full nos pedidos', () => {
+  it('separa venda do Full, venda do estoque próprio, cancelamento e retorno ao CD', () => {
+    const { vendas, retornos } = saidasDoFull([
+      pedido('1', T0, [entrega('A', 2)]),
+      pedido('2', T0, [entrega('A', 5, { full: false, cd: '106500' })]),
+      pedido('3', T0, [entrega('A', 1, { status: 'cancelled' })]),
+      pedido('4', T0, [entrega('A', 1, { status: 'cancelled', returns: [{ date: '2026-11-24T21:02:26Z' }] })]),
+      pedido('5', T0, [entrega('A', 3)], 'new'),
+    ])
+    expect(vendas).toEqual([{ sku: 'A', quando: T0, compraEm: T0, unidades: 2, cd: '300', pedido: '1' }])
+    expect(retornos).toMatchObject([{ sku: 'A', unidades: 1, cd: '300', pedido: '4', quando: '2026-11-24T21:02:26Z' }])
+  })
+})
+
+describe('estoqueFull: conta entre fotos', () => {
+  it('1ª foto + abastecimento − vendas do Full bate com a última foto', () => {
     const r = montarEstoqueFull({
-      movimentos: [mov('7980', 'cd300', null, 20, T0, 'inicial'), mov('7980', 'cd300', 20, 75, T2)],
-      saldos: [saldo('7980', 'cd300', 75)],
+      fotos: [foto('f0', T0, [['7980', 20]]), foto('f2', T2, [['7980', 72, 3]])],
       envios: [envio('258876', '2026-12-02T12:00:00.000Z', [{ sku: '7980', quantidade: 60, disponivel: 60 }])],
-      pedidos: [pedido('p1', '7980', 3, '2026-12-01T15:00:00.000Z'), pedido('p2', '7980', 2, '2026-12-02T20:00:00.000Z'),
-        pedido('p3', '7980', 9, '2026-12-02T21:00:00.000Z', 'cancelled')],
+      pedidos: [
+        pedido('1', '2026-12-01T18:00:00.000Z', [entrega('7980', 3)]),
+        pedido('2', '2026-12-02T20:00:00.000Z', [entrega('7980', 2, { cd: '991' })]),
+        pedido('3', '2026-12-02T21:00:00.000Z', [entrega('7980', 9, { full: false })]),
+      ],
+      agora: AGORA,
     })
     const l = r.linhas[0]
-    expect(l).toMatchObject({ inicial: 20, enviado: 60, vendido: 5, esperado: 75, informado: 75, divergencia: 0 })
-    expect(l.extrato.map((e) => e.tipo)).toEqual(['inicial', 'venda', 'envio', 'venda'])
+    expect(l).toMatchObject({ inicial: 20, enviado: 60, vendido: 5, esperado: 75, informado: 75, divergencia: 0, aVenda: 72, bloqueado: 3 })
+    expect(l.porCd).toEqual([{ cd: '300', unidades: 3, transferido: false }, { cd: '991', unidades: 2, transferido: true }])
+    expect(l.extrato.map((e) => e.tipo)).toEqual(['foto', 'venda', 'envio', 'venda', 'foto'])
   })
 
-  it('abastecimento liberado antes do início é histórico (já está no saldo inicial)', () => {
+  it('a diferença aparece no intervalo entre as fotos em que surgiu', () => {
     const r = montarEstoqueFull({
-      movimentos: [mov('A', 'cd1', null, 10, T0, 'inicial')],
-      saldos: [saldo('A', 'cd1', 10)],
-      envios: [envio('1', '2026-11-19T17:36:00.000Z', [{ sku: 'A', quantidade: 10, disponivel: 10 }])],
-      pedidos: [],
-    })
-    expect(r.linhas[0]).toMatchObject({ enviado: 0, esperado: 10, divergencia: 0 })
-  })
-
-  it('transferência provável entre CDs não mexe no total e desconta a venda da janela', () => {
-    const r = montarEstoqueFull({
-      movimentos: [mov('A', 'cd1', null, 10, T0, 'inicial'), mov('A', 'cd1', 10, 3, T1), mov('A', 'cd2', 0, 6, T1)],
-      saldos: [saldo('A', 'cd1', 3), saldo('A', 'cd2', 6)],
+      fotos: [foto('f0', T0, [['A', 10]]), foto('f1', T1, [['A', 9]]), foto('f2', T2, [['A', 7]])],
       envios: [],
-      pedidos: [pedido('p1', 'A', 1, '2026-12-01T18:00:00.000Z')],
+      pedidos: [pedido('1', '2026-12-01T20:00:00.000Z', [entrega('A', 1)])],
+      agora: AGORA,
     })
-    expect(r.transferencias).toHaveLength(1)
-    expect(r.transferencias[0]).toMatchObject({ quantidade: 6, origem: ['cd1'], destino: ['cd2'] })
-    expect(r.linhas[0]).toMatchObject({ esperado: 9, informado: 9, divergencia: 0 })
+    const l = r.linhas[0]
+    expect(l).toMatchObject({ esperado: 9, informado: 7, divergencia: -2 })
+    expect(l.extrato.filter((e) => e.tipo === 'ajuste')).toEqual([expect.objectContaining({ quando: T2, quantidade: -2 })])
   })
 
-  it('entrada sem explicação vira ajuste e divergência positiva', () => {
-    const r = montarEstoqueFull({
-      movimentos: [mov('A', 'cd1', null, 10, T0, 'inicial'), mov('A', 'cd1', 10, 12, T1)],
-      saldos: [saldo('A', 'cd1', 12)],
-      envios: [],
-      pedidos: [],
-    })
-    expect(r.linhas[0].divergencia).toBe(2)
-    expect(r.linhas[0].extrato.at(-1)).toMatchObject({ tipo: 'ajuste', quantidade: 2 })
-  })
-
-  it('sem acesso a pedidos o esperado fica indisponível, nunca zero', () => {
-    const r = montarEstoqueFull({
-      movimentos: [mov('A', 'cd1', null, 10, T0, 'inicial')], saldos: [saldo('A', 'cd1', 10)], envios: [], pedidos: null,
-    })
-    expect(r.linhas[0].esperado).toBeNull()
+  it('só uma foto: sem divergência (null, não zero) e com o motivo', () => {
+    const r = montarEstoqueFull({ fotos: [foto('f0', T0, [['A', 10]])], envios: [], pedidos: [], agora: AGORA })
     expect(r.linhas[0].divergencia).toBeNull()
+    expect(r.linhas[0].motivo).toMatch(/Só uma foto/)
+  })
+
+  it('sem acesso a pedidos o esperado fica indisponível', () => {
+    const r = montarEstoqueFull({ fotos: [foto('f0', T0, [['A', 10]]), foto('f1', T1, [['A', 10]])], envios: [], pedidos: null, agora: AGORA })
+    expect(r.linhas[0]).toMatchObject({ esperado: null, divergencia: null, vendido30d: null })
     expect(r.linhas[0].motivo).toMatch(/pedidos/)
   })
 
-  it('SKU só lançado em abastecimento aparece sem leitura e soma em andamento', () => {
+  it('retorno ao CD não conta como venda e aparece no extrato', () => {
+    const r = montarEstoqueFull({
+      fotos: [foto('f0', T0, [['A', 10]]), foto('f2', T2, [['A', 10]])],
+      envios: [],
+      pedidos: [pedido('9', '2026-12-01T16:00:00.000Z', [entrega('A', 1, { status: 'cancelled', shipped: true, returns: [{ date: '2026-12-02T10:00:00Z' }] })])],
+      agora: AGORA,
+    })
+    expect(r.linhas[0]).toMatchObject({ vendido: 0, divergencia: 0, emRetorno30d: 1 })
+    expect(r.linhas[0].extrato.some((e) => e.tipo === 'retorno')).toBe(true)
+  })
+
+  it('SKU parado fica fora de "ativos", mas a busca acha', () => {
+    const r = montarEstoqueFull({ fotos: [foto('f0', T0, [['7980', 32], ['6127', 0]])], envios: [], pedidos: [], agora: AGORA })
+    expect(filtrarEstoqueFull(r.linhas, { filtro: 'ativos' }).map((l) => l.sku)).toEqual(['7980'])
+    expect(filtrarEstoqueFull(r.linhas, { filtro: 'ativos', busca: '6127' }).map((l) => l.sku)).toEqual(['6127'])
+    expect(filtrarEstoqueFull(r.linhas, { filtro: 'todos' })).toHaveLength(2)
+  })
+
+  it('abastecimento em andamento aparece mesmo sem foto do SKU', () => {
     const e = envio('260430', null, [{ sku: '7246', titulo: 'Radio', quantidade: 13 }])
-    const r = montarEstoqueFull({ movimentos: [], saldos: [], envios: [e], pedidos: [] })
-    expect(r.linhas[0]).toMatchObject({ sku: '7246', acompanhado: false, emAndamento: 13, titulo: 'Radio', informado: null })
-    const resumo = resumoEstoqueFull(r.linhas, [e], r.transferencias)
-    expect(resumo).toMatchObject({ semLeitura: 1, emAndamento: 13, enviosEmAndamento: 1, unidadesFull: null })
-    expect(filtrarEstoqueFull(r.linhas, { filtro: 'sem_leitura' })).toHaveLength(1)
+    const r = montarEstoqueFull({ fotos: [], envios: [e], pedidos: [], agora: AGORA })
+    expect(r.linhas[0]).toMatchObject({ sku: '7246', emAndamento: 13, informado: null, titulo: 'Radio' })
+    expect(resumoEstoqueFull(r.linhas, [e])).toMatchObject({ emAndamento: 13, enviosEmAndamento: 1, unidadesFull: null })
+  })
+})
+
+describe('estoqueFull: planilha do painel', () => {
+  const cab = ['Última atualização', 'Código referência do produto', 'Código Magalu do produto', 'Descrição do produto', 'Reposição sug.', 'Esgota em', 'Programado', 'Venda últimos 30 dias', 'À venda', 'Bloqueado', 'Em trânsito', 'Perfil do produto']
+
+  it('lê o formato exportado pela Magalu (03/12/2026)', () => {
+    const r = lerPlanilhaFull([cab,
+      ['03/12/2026 12:47:33', '7980', 'khh5df07fg', 'Fogão Industrial 2 Bocas', '109', 'Até 2 semanas', '0', '92', '32', '1', '0', 'leve'],
+      ['03/12/2026 12:47:33', '6127', 'cakda33dag', 'Estante', '0', 'Estoque Suficiente', '0', '0', '0', '0', '0', 'leve'],
+    ])
+    expect(r.lidoEm).toBe('2026-12-03T15:47:33.000Z')
+    expect(r.itens[0]).toEqual({ sku: '7980', codigo_magalu: 'khh5df07fg', titulo: 'Fogão Industrial 2 Bocas', a_venda: 32, bloqueado: 1, em_transito: 0, programado: 0, venda_30d: 92 })
+  })
+
+  it('recusa planilha sem as colunas, com SKU repetido ou saldo ilegível', () => {
+    expect(lerPlanilhaFull([['SKU', 'Qtd']]).erro).toMatch(/Código referência/)
+    expect(lerPlanilhaFull([cab, ['03/12/2026 12:47:33', 'A', '', '', '', '', '', '', '1', '0', '0'], ['03/12/2026 12:47:33', 'A', '', '', '', '', '', '', '1', '0', '0']]).erro).toMatch(/duas vezes/)
+    expect(lerPlanilhaFull([cab, ['03/12/2026 12:47:33', 'A', '', '', '', '', '', '', '', '0', '0']]).erro).toMatch(/ilegível/)
+  })
+
+  it('datas e CD', () => {
+    expect(dataDaPlanilha('03/12/2026 12:47:33')).toBe('2026-12-03T15:47:33.000Z')
+    expect(dataDaPlanilha('lixo')).toBeNull()
+    expect(cdDoTexto('CD 300 - Louveira')).toBe('300')
+    expect(cdDoTexto('')).toBeNull()
   })
 })
 

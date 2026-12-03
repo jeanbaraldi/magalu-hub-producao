@@ -1,32 +1,146 @@
 /**
  * Controle do estoque Full: regras puras.
  *
- * Fontes:
- *  - `stock_movements` / `stock_branches` (tipo AVAILABLE): o que a Magalu informa por CD a cada
- *    sync. A primeira leitura de cada SKU é o SALDO INICIAL do extrato;
- *  - `full_envios` + `full_envio_itens`: abastecimentos lançados pela equipe. Contam a partir de
- *    "Estoque disponível" (disponivel_em), com a quantidade DISPONÍVEL do item;
- *  - pedidos: unidades vendidas (cancelado não é venda), pela data da compra.
+ * Fontes (medidas em 03/12/2026):
+ *  - FOTOS (`full_fotos` + `full_foto_itens`): a planilha "Estoque" do painel de Fulfillment,
+ *    subida pela equipe. Saldo no Full = "À venda" + "Bloqueado". "Em trânsito" e "Programado"
+ *    aparecem à parte. O estoque da API (/portfolios/stocks) é o PRÓPRIO do seller: não entra aqui;
+ *  - ABASTECIMENTOS (`full_envios` + itens): lançados pela equipe; contam a partir de "Estoque
+ *    disponível", pela quantidade DISPONÍVEL do item;
+ *  - PEDIDOS: só as entregas que saíram do Full (`shipping.provider.extras.is_fulfillment` ou
+ *    `logistic_network.id = fulfillment`), com o CD em `branch.external_id`. Entrega cancelada
+ *    não é venda; cancelada DEPOIS de despachada é RETORNO ao CD (a unidade volta ao Full).
+ *    Devolução de pedido entregue vai para o seller: continua sendo saída do Full.
  *
- * Conta: esperado = inicial + disponibilizado − vendido; divergência = informado − esperado.
- * Tudo dentro da janela (início do acompanhamento, última leitura]. Ausência nunca vira zero:
- * item sem "disponível" ou venda sem quantidade deixam o esperado INDISPONÍVEL, com o motivo.
- *
- * Transferência entre CDs é PROVÁVEL: na mesma leitura um CD perde e outro ganha. Desconta as
- * vendas e os abastecimentos da janela para não chamar venda/chegada de transferência.
+ * Conta por SKU, entre a 1ª e a última foto em que ele aparece:
+ *   esperado = saldo da 1ª foto + disponibilizado nos abastecimentos − vendas do Full
+ *   divergência = saldo da última foto − esperado
+ * Entre cada par de fotos, o que a variação real não explica vira "sem explicação" no extrato.
+ * Ausência nunca vira zero: venda sem quantidade ou item liberado sem "Disponível" deixam o
+ * esperado INDISPONÍVEL, com o motivo.
  */
-import { itensDoPedido } from '../magalu/itens'
 import { pedidoContaComoVenda, diaBrt } from '../magalu/vendas'
 
 const ms = (iso) => (iso ? new Date(iso).getTime() : NaN)
+const DIA = 86_400_000
 const naJanela = (iso, desde, ate) => {
   const t = ms(iso)
   return Number.isFinite(t) && t > ms(desde) && t <= ms(ate)
 }
 
-export function nomeCd(branchId, branchName) {
-  return branchName || branchId || 'CD não identificado'
+export const nomeCd = (cd) => (cd ? `CD ${cd}` : 'CD não informado')
+
+/** "CD 300", "300", "cd300 - Louveira" -> "300" (primeiro número). */
+export const cdDoTexto = (t) => /\d+/.exec(String(t ?? ''))?.[0] ?? null
+
+// --- Planilha do painel ------------------------------------------------------------------
+
+const norm = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim()
+
+const COLUNAS = {
+  lidoEm: 'ultima atualizacao',
+  sku: 'codigo referencia do produto',
+  codigoMagalu: 'codigo magalu do produto',
+  titulo: 'descricao do produto',
+  programado: 'programado',
+  venda30d: 'venda ultimos 30 dias',
+  aVenda: 'a venda',
+  bloqueado: 'bloqueado',
+  emTransito: 'em transito',
 }
+const OBRIGATORIAS = ['sku', 'aVenda', 'bloqueado']
+
+/** "03/12/2026 12:47:33" (Brasília) -> ISO. Também aceita ISO e número de série do Excel. */
+export function dataDaPlanilha(v) {
+  const s = String(v ?? '').trim()
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s)
+  if (m) {
+    const d = new Date(`${m[3]}-${m[2]}-${m[1]}T${m[4] ?? '00'}:${m[5] ?? '00'}:${m[6] ?? '00'}-03:00`)
+    return Number.isNaN(d.getTime()) ? null : d.toISOString()
+  }
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    // Série do Excel (dias desde 30/12/1899), gravada no horário de Brasília.
+    const d = new Date(Math.round((Number(s) - 25569) * DIA) + 3 * 3_600_000)
+    return Number.isNaN(d.getTime()) ? null : d.toISOString()
+  }
+  const d = s ? new Date(s) : null
+  return d && !Number.isNaN(d.getTime()) && /\d{4}-\d{2}-\d{2}/.test(s) ? d.toISOString() : null
+}
+
+const inteiroPlanilha = (v) => {
+  const s = String(v ?? '').trim()
+  if (s === '' || s === '-' || s === '—') return null
+  const n = Number(s.replace(/\./g, '').replace(',', '.'))
+  return Number.isInteger(n) && n >= 0 ? n : NaN
+}
+
+/**
+ * Linhas da planilha "Estoque" do Fulfillment -> { lidoEm, itens } ou { erro }.
+ * Linha com SKU mas sem "À venda"/"Bloqueado" legível é recusada (não vira zero).
+ */
+export function lerPlanilhaFull(linhas) {
+  const iCab = linhas.findIndex((l) => l.some((c) => norm(c) === COLUNAS.sku))
+  if (iCab < 0) return { erro: 'Não achei a coluna "Código referência do produto". Use a planilha de Estoque do Fulfillment da Magalu.' }
+  const cab = linhas[iCab].map(norm)
+  const idx = Object.fromEntries(Object.entries(COLUNAS).map(([k, nome]) => [k, cab.indexOf(nome)]))
+  const faltam = OBRIGATORIAS.filter((k) => idx[k] < 0).map((k) => `"${COLUNAS[k]}"`)
+  if (faltam.length) return { erro: `A planilha não tem a(s) coluna(s) ${faltam.join(', ')}.` }
+
+  const itens = []
+  const vistos = new Set()
+  const datas = new Set()
+  const recusadas = []
+  for (const l of linhas.slice(iCab + 1)) {
+    const cel = (k) => (idx[k] >= 0 ? l[idx[k]] ?? '' : '')
+    const sku = String(cel('sku')).trim()
+    if (!sku) continue
+    if (vistos.has(sku)) return { erro: `SKU ${sku} aparece duas vezes na planilha.` }
+    vistos.add(sku)
+    const aVenda = inteiroPlanilha(cel('aVenda'))
+    const bloqueado = inteiroPlanilha(cel('bloqueado'))
+    if (aVenda == null || bloqueado == null || Number.isNaN(aVenda) || Number.isNaN(bloqueado)) { recusadas.push(sku); continue }
+    const opcional = (k) => { const n = inteiroPlanilha(cel(k)); return Number.isNaN(n) ? null : n }
+    if (idx.lidoEm >= 0 && cel('lidoEm')) datas.add(cel('lidoEm'))
+    itens.push({
+      sku,
+      codigo_magalu: String(cel('codigoMagalu')).trim() || null,
+      titulo: String(cel('titulo')).trim() || null,
+      a_venda: aVenda,
+      bloqueado,
+      em_transito: opcional('emTransito'),
+      programado: opcional('programado'),
+      venda_30d: opcional('venda30d'),
+    })
+  }
+  if (recusadas.length) return { erro: `"À venda"/"Bloqueado" ilegível nos SKUs ${recusadas.slice(0, 5).join(', ')}${recusadas.length > 5 ? '…' : ''}.` }
+  if (!itens.length) return { erro: 'A planilha não tem nenhum SKU.' }
+  const lidas = [...datas].map(dataDaPlanilha)
+  if (!lidas.length || lidas.some((d) => !d)) return { erro: 'Não consegui ler a "Última atualização" da planilha.' }
+  const lidoEm = lidas.sort((a, b) => ms(b) - ms(a))[0]
+  return { lidoEm, itens }
+}
+
+/** Foto do banco -> { id, lidoEm, arquivo, itens } (itens com saldo = à venda + bloqueado). */
+export function mapFoto(f) {
+  return {
+    id: f.id,
+    lidoEm: f.lido_em,
+    arquivo: f.arquivo ?? null,
+    itens: (f.full_foto_itens ?? []).map((i) => ({
+      sku: String(i.sku),
+      codigoMagalu: i.codigo_magalu ?? null,
+      titulo: i.titulo ?? null,
+      aVenda: Number(i.a_venda),
+      bloqueado: Number(i.bloqueado),
+      emTransito: i.em_transito == null ? null : Number(i.em_transito),
+      programado: i.programado == null ? null : Number(i.programado),
+      venda30d: i.venda_30d == null ? null : Number(i.venda_30d),
+      saldo: Number(i.a_venda) + Number(i.bloqueado),
+    })),
+  }
+}
+
+// --- Abastecimentos ---------------------------------------------------------------------
 
 /** Abastecimento normalizado + situação. */
 export function mapEnvio(e) {
@@ -44,6 +158,7 @@ export function mapEnvio(e) {
     codigo: e.codigo,
     modalidade: e.modalidade ?? null,
     cdDestino: e.cd_destino ?? null,
+    cd: cdDoTexto(e.cd_destino),
     dataAbastecimento: e.data_abastecimento ?? null,
     chegadaCd: e.chegada_cd ?? null,
     disponivelEm: e.disponivel_em ?? null,
@@ -55,32 +170,6 @@ export function mapEnvio(e) {
     totalDisponivel: disponivel ? soma('disponivel') : null,
     totalDivergencia: soma('divergencia'),
   }
-}
-
-/** Vendas por SKU: [{ quando, unidades, pedido }] + contagem de itens sem quantidade. */
-export function vendasPorSku(pedidos) {
-  const mapa = new Map()
-  for (const p of pedidos) {
-    if (!pedidoContaComoVenda(p.status) || !p.purchased_at) continue
-    for (const it of itensDoPedido(p.payload)) {
-      if (!it.sku) continue
-      const lista = mapa.get(it.sku) ?? []
-      lista.push({ quando: p.purchased_at, unidades: it.quantidade, pedido: String(p.order_id ?? '') })
-      mapa.set(it.sku, lista)
-    }
-  }
-  return mapa
-}
-
-function somaVendas(vendas, desde, ate) {
-  let unidades = 0
-  let semQtd = 0
-  for (const v of vendas) {
-    if (!naJanela(v.quando, desde, ate)) continue
-    if (v.unidades == null) semQtd++
-    else unidades += v.unidades
-  }
-  return { unidades, semQtd }
 }
 
 function somaEnvios(envios, sku, desde, ate) {
@@ -99,180 +188,255 @@ function somaEnvios(envios, sku, desde, ate) {
   return { unidades, semDisponivel, linhas }
 }
 
-/**
- * Transferências prováveis e diferenças sem explicação, por leitura com mudança.
- * Janela de cada leitura: (leitura anterior com mudança ou início, esta leitura].
- */
-export function analisarMudancas(movs, inicio, vendas, envios, sku) {
-  const grupos = new Map()
-  for (const m of movs) {
-    if (m.kind !== 'mudanca') continue
-    const g = grupos.get(m.observed_at) ?? []
-    g.push(m)
-    grupos.set(m.observed_at, g)
-  }
-  const ordem = [...grupos.keys()].sort((a, b) => ms(a) - ms(b))
-  const transferencias = []
-  const ajustes = []
-  let anterior = inicio
-  for (const quando of ordem) {
-    const g = grupos.get(quando)
-    const saiu = g.filter((m) => m.delta < 0)
-    const entrou = g.filter((m) => m.delta > 0)
-    const neg = saiu.reduce((s, m) => s - m.delta, 0)
-    const pos = entrou.reduce((s, m) => s + m.delta, 0)
-    const v = vendas ? somaVendas(vendas, anterior, quando) : null
-    const e = somaEnvios(envios, sku, anterior, quando)
-    const vendido = v ? v.unidades : 0
-    const qtd = Math.min(Math.max(0, neg - vendido), Math.max(0, pos - e.unidades))
-    if (qtd > 0) {
-      transferencias.push({
-        sku, quando, quantidade: qtd,
-        origem: saiu.map((m) => nomeCd(m.branch_id, m.branch_name)),
-        destino: entrou.map((m) => nomeCd(m.branch_id, m.branch_name)),
-      })
-    }
-    // Só dá para dizer "sem explicação" com vendas e abastecimentos completos na janela.
-    if (v && v.semQtd === 0 && e.semDisponivel === 0) {
-      const diferenca = (pos - neg) - (e.unidades - vendido)
-      if (diferenca !== 0) ajustes.push({ sku, quando, quantidade: diferenca })
-    }
-    anterior = quando
-  }
-  return { transferencias, ajustes }
+// --- Pedidos: o que saiu do Full ----------------------------------------------------------
+
+const ehObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** Entrega que saiu de um CD da Magalu (Full). */
+export function entregaDoFull(d) {
+  const s = d?.shipping
+  return s?.provider?.extras?.is_fulfillment === true || s?.logistic_network?.id === 'fulfillment'
 }
 
 /**
- * Monta o controle por SKU.
+ * Pedidos -> saídas do Full por SKU.
+ *  vendas:   entregas do Full ativas, pela data da compra;
+ *  retornos: entregas do Full canceladas depois de despachadas (voltam ao CD);
+ * Entrega cancelada antes de sair não aparece (a unidade nem saiu). Pedido `new` (pagamento
+ * não aprovado) não é venda.
+ */
+export function saidasDoFull(pedidos) {
+  const vendas = []
+  const retornos = []
+  for (const p of pedidos ?? []) {
+    const entregas = Array.isArray(p.payload?.deliveries) ? p.payload.deliveries : []
+    const pedido = String(p.payload?.code ?? p.order_id ?? '')
+    const pedidoCancelado = String(p.status ?? '').toLowerCase() === 'cancelled'
+    for (const d of entregas) {
+      if (!ehObj(d) || !entregaDoFull(d)) continue
+      const cd = d.branch?.external_id != null ? String(d.branch.external_id) : null
+      const cancelada = pedidoCancelado || String(d.status ?? '').toLowerCase() === 'cancelled'
+      const devolucoes = Array.isArray(d.returns) ? d.returns : []
+      const despachada = !!d.shipping?.shipped_at || devolucoes.length > 0
+      let destino = null
+      let quando = p.purchased_at
+      if (cancelada) {
+        if (!despachada) continue
+        destino = retornos
+        quando = devolucoes.map((r) => r?.date).filter(Boolean).sort().at(-1) ?? p.purchased_at
+      } else if (pedidoContaComoVenda(p.status)) {
+        destino = vendas
+      } else continue
+      if (!quando) continue
+      for (const it of Array.isArray(d.items) ? d.items : []) {
+        const sku = it?.info?.sku != null ? String(it.info.sku).trim() : ''
+        if (!sku) continue
+        const q = Number(it.quantity)
+        destino.push({ sku, quando, compraEm: p.purchased_at, unidades: Number.isInteger(q) && q > 0 ? q : null, cd, pedido })
+      }
+    }
+  }
+  return { vendas, retornos }
+}
+
+function somar(lista, desde, ate) {
+  let unidades = 0
+  let semQtd = 0
+  const itens = []
+  for (const v of lista) {
+    if (!naJanela(v.quando, desde, ate)) continue
+    itens.push(v)
+    if (v.unidades == null) semQtd++
+    else unidades += v.unidades
+  }
+  return { unidades, semQtd, itens }
+}
+
+const agrupar = (lista, chave) => {
+  const m = new Map()
+  for (const x of lista) {
+    const k = chave(x)
+    m.set(k, [...(m.get(k) ?? []), x])
+  }
+  return m
+}
+
+// --- Conta por SKU ------------------------------------------------------------------------
+
+/**
  * @param {object} p
- * @param {Array} p.movimentos stock_movements AVAILABLE
- * @param {Array} p.saldos stock_branches AVAILABLE
+ * @param {Array} p.fotos fotos já passadas por mapFoto
  * @param {Array} p.envios abastecimentos já passados por mapEnvio
  * @param {Array|null} p.pedidos pedidos (null = acesso não inclui pedidos)
- * @param {Map} p.titulos sku -> título do catálogo
+ * @param {Map} [p.titulos] sku -> título do catálogo
+ * @param {Date} [p.agora]
  */
-export function montarEstoqueFull({ movimentos, saldos, envios, pedidos, titulos = new Map() }) {
-  const vendas = pedidos ? vendasPorSku(pedidos) : null
-  const porSku = (lista) => {
-    const m = new Map()
-    for (const x of lista) m.set(String(x.sku), [...(m.get(String(x.sku)) ?? []), x])
-    return m
+export function montarEstoqueFull({ fotos, envios, pedidos, titulos = new Map(), agora = new Date() }) {
+  const ordenadas = [...fotos].sort((a, b) => ms(a.lidoEm) - ms(b.lidoEm))
+  const ultimaGeral = ordenadas.at(-1) ?? null
+  const saidas = pedidos ? saidasDoFull(pedidos) : null
+  const vendasSku = saidas ? agrupar(saidas.vendas, (v) => v.sku) : null
+  const retornosSku = saidas ? agrupar(saidas.retornos, (v) => v.sku) : new Map()
+  const desde30 = new Date(agora.getTime() - 30 * DIA).toISOString()
+  const agoraIso = agora.toISOString()
+
+  const series = new Map()
+  for (const f of ordenadas) {
+    for (const i of f.itens) series.set(i.sku, [...(series.get(i.sku) ?? []), { ...i, lidoEm: f.lidoEm, fotoId: f.id }])
   }
-  const movsPorSku = porSku(movimentos)
-  const saldosPorSku = porSku(saldos)
-  const skus = new Set([...saldosPorSku.keys(), ...movsPorSku.keys()])
-  for (const e of envios) for (const i of e.itens) skus.add(i.sku)
+  const skus = new Set(series.keys())
+  for (const e of envios) if (!e.liberado) for (const i of e.itens) skus.add(i.sku)
 
   const linhas = []
-  const transferencias = []
   for (const sku of skus) {
-    const movs = movsPorSku.get(sku) ?? []
-    const sal = saldosPorSku.get(sku) ?? []
-    const iniciais = movs.filter((m) => m.kind === 'inicial')
-    const inicio = iniciais.length ? iniciais.map((m) => m.observed_at).sort((a, b) => ms(a) - ms(b))[0] : null
-    const lidoEm = sal.length ? sal.map((s) => s.read_at).sort((a, b) => ms(b) - ms(a))[0] : null
-    const informado = sal.length ? sal.reduce((s, x) => s + Number(x.quantity), 0) : null
-    const porCd = sal
-      .map((s) => ({ cd: nomeCd(s.branch_id, s.branch_name), quantidade: Number(s.quantity) }))
-      .filter((c) => c.quantidade !== 0)
-      .sort((a, b) => b.quantidade - a.quantidade)
-    const emAndamento = envios
-      .filter((e) => !e.liberado || (lidoEm && ms(e.disponivelEm) > ms(lidoEm)))
+    const serie = series.get(sku) ?? []
+    const base = serie[0] ?? null
+    const ultima = serie.at(-1) ?? null
+    const vendas = vendasSku?.get(sku) ?? []
+    const retornos = retornosSku.get(sku) ?? []
+    const enviosSku = envios.filter((e) => e.itens.some((i) => i.sku === sku))
+    const emAndamento = enviosSku
+      .filter((e) => !e.liberado || (ultima && ms(e.disponivelEm) > ms(ultima.lidoEm)))
       .flatMap((e) => e.itens.filter((i) => i.sku === sku).map((i) => (e.liberado && i.disponivel != null ? i.disponivel : i.quantidade)))
       .reduce((s, q) => s + q, 0)
-    const tituloEnvio = envios.flatMap((e) => e.itens).find((i) => i.sku === sku && i.titulo)?.titulo
-    const base = { sku, titulo: titulos.get(sku) ?? tituloEnvio ?? null, informado, porCd, lidoEm, inicio, emAndamento }
 
-    if (!inicio || !lidoEm) {
-      linhas.push({ ...base, acompanhado: false, inicial: null, enviado: null, vendido: null, esperado: null, divergencia: null,
-        motivo: 'Ainda sem leitura de estoque por CD: aparece depois da próxima sincronização de SKUs.', transferencias: [], extrato: [] })
+    // Por CD, últimos 30 dias: de onde saíram as vendas. CD que vende sem ter recebido
+    // abastecimento lançado deste SKU recebeu por transferência da Magalu.
+    const cdsAbastecidos = new Set(enviosSku.map((e) => e.cd).filter(Boolean))
+    const v30 = somar(vendas, desde30, agoraIso)
+    const porCd = [...agrupar(v30.itens, (v) => v.cd ?? '').entries()]
+      .map(([cd, l]) => ({ cd: cd || null, unidades: l.reduce((s, v) => s + (v.unidades ?? 0), 0),
+        transferido: cdsAbastecidos.size > 0 && !!cd && !cdsAbastecidos.has(cd) }))
+      .sort((a, b) => b.unidades - a.unidades)
+    const retornos30 = somar(retornos, desde30, agoraIso)
+
+    const linha = {
+      sku,
+      titulo: titulos.get(sku) ?? ultima?.titulo ?? enviosSku.flatMap((e) => e.itens).find((i) => i.sku === sku && i.titulo)?.titulo ?? null,
+      codigoMagalu: ultima?.codigoMagalu ?? null,
+      fotos: serie.length,
+      inicio: base?.lidoEm ?? null,
+      lidoEm: ultima?.lidoEm ?? null,
+      naUltimaFoto: !!ultima && ultima.fotoId === ultimaGeral?.id,
+      informado: ultima?.saldo ?? null,
+      aVenda: ultima?.aVenda ?? null,
+      bloqueado: ultima?.bloqueado ?? null,
+      emTransito: ultima?.emTransito ?? null,
+      venda30dMagalu: ultima?.venda30d ?? null,
+      vendido30d: saidas ? (v30.semQtd ? null : v30.unidades) : null,
+      emRetorno30d: saidas ? retornos30.unidades : null,
+      porCd,
+      emAndamento,
+      inicial: base?.saldo ?? null,
+      enviado: null, vendido: null, esperado: null, divergencia: null, motivo: null, extrato: [],
+    }
+
+    if (!base) {
+      linha.motivo = 'Ainda não aparece na planilha do Full: entra na conta quando aparecer numa foto.'
+      linhas.push(finalizar(linha))
       continue
     }
 
-    const inicial = iniciais.reduce((s, m) => s + m.after, 0)
-    const env = somaEnvios(envios, sku, inicio, lidoEm)
-    const vend = vendas ? somaVendas(vendas.get(sku) ?? [], inicio, lidoEm) : null
-    const { transferencias: tr, ajustes } = analisarMudancas(movs, inicio, vendas ? vendas.get(sku) ?? [] : null, envios, sku)
-    transferencias.push(...tr)
+    const env = somaEnvios(envios, sku, base.lidoEm, ultima.lidoEm)
+    const vend = saidas ? somar(vendas, base.lidoEm, ultima.lidoEm) : null
+    const ret = somar(retornos, base.lidoEm, ultima.lidoEm)
+    linha.enviado = env.unidades
+    linha.vendido = vend && !vend.semQtd ? vend.unidades : null
 
-    let motivo = null
-    if (!vend) motivo = 'Seu acesso não inclui pedidos: sem as vendas não dá para calcular o esperado.'
-    else if (vend.semQtd > 0) motivo = `${vend.semQtd} venda(s) sem quantidade legível no pedido.`
-    else if (env.semDisponivel > 0) motivo = `${env.semDisponivel} item(ns) de abastecimento liberado sem a quantidade disponível.`
-    const esperado = motivo ? null : inicial + env.unidades - vend.unidades
-    const divergencia = esperado == null ? null : informado - esperado
+    if (!saidas) linha.motivo = 'Seu acesso não inclui pedidos: sem as vendas não dá para calcular o esperado.'
+    else if (vend.semQtd > 0) linha.motivo = `${vend.semQtd} venda(s) sem quantidade legível no pedido.`
+    else if (env.semDisponivel > 0) linha.motivo = `${env.semDisponivel} item(ns) de abastecimento liberado sem a quantidade "Disponível".`
+    else if (serie.length < 2) linha.motivo = 'Só uma foto até agora: a conta começa a partir da próxima planilha.'
+    if (!linha.motivo) {
+      linha.esperado = base.saldo + env.unidades - vend.unidades
+      linha.divergencia = ultima.saldo - linha.esperado
+    }
 
-    const extrato = [{ quando: inicio, tipo: 'inicial', quantidade: inicial, descricao: `Saldo inicial informado pela Magalu (${iniciais.map((m) => `${nomeCd(m.branch_id, m.branch_name)}: ${m.after}`).join(', ')})` }]
+    // Extrato: fotos, abastecimentos, vendas por dia, retornos e o que não se explica entre fotos.
+    const extrato = serie.map((f, i) => ({
+      quando: f.lidoEm, tipo: 'foto', quantidade: f.saldo,
+      descricao: `${i === 0 ? 'Primeira foto' : 'Foto'} da planilha: ${f.aVenda} à venda${f.bloqueado ? ` + ${f.bloqueado} bloqueado` : ''}${f.emTransito ? ` · ${f.emTransito} em trânsito` : ''}`,
+    }))
     for (const { envio, item } of env.linhas) {
       extrato.push({ quando: envio.disponivelEm, tipo: 'envio', quantidade: item.disponivel,
-        descricao: `Abastecimento #${envio.codigo}${envio.cdDestino ? ` · ${envio.cdDestino}` : ''}${item.divergencia ? ` · ${item.divergencia} com divergência` : ''}` })
+        descricao: `Abastecimento #${envio.codigo}${envio.cd ? ` · ${nomeCd(envio.cd)}` : ''}${item.divergencia ? ` · ${item.divergencia} com divergência` : ''}` })
     }
-    if (vendas) {
-      const porDia = new Map()
-      for (const v of vendas.get(sku) ?? []) {
-        if (!naJanela(v.quando, inicio, lidoEm)) continue
-        const dia = diaBrt(v.quando)
-        const d = porDia.get(dia) ?? { quando: v.quando, unidades: 0, semQtd: 0, pedidos: new Set() }
-        if (ms(v.quando) > ms(d.quando)) d.quando = v.quando
-        if (v.unidades == null) d.semQtd++
-        else d.unidades += v.unidades
-        d.pedidos.add(v.pedido)
-        porDia.set(dia, d)
-      }
-      for (const d of porDia.values()) {
-        extrato.push({ quando: d.quando, tipo: 'venda', quantidade: d.semQtd ? null : -d.unidades,
-          descricao: `Vendas do dia (${d.pedidos.size} pedido${d.pedidos.size > 1 ? 's' : ''})` })
+    if (vend) {
+      const porDia = agrupar(vend.itens, (v) => diaBrt(v.quando))
+      for (const lista of porDia.values()) {
+        const semQtd = lista.some((v) => v.unidades == null)
+        const cds = [...new Set(lista.map((v) => nomeCd(v.cd)))].join(', ')
+        extrato.push({ quando: lista.map((v) => v.quando).sort().at(-1), tipo: 'venda',
+          quantidade: semQtd ? null : -lista.reduce((s, v) => s + v.unidades, 0),
+          descricao: `Vendas do dia (${new Set(lista.map((v) => v.pedido)).size} pedido(s)) · ${cds}` })
       }
     }
-    for (const t of tr) {
-      extrato.push({ quando: t.quando, tipo: 'transferencia', quantidade: 0, unidades: t.quantidade,
-        descricao: `Transferência provável: ${t.quantidade} un. de ${t.origem.join(', ')} para ${t.destino.join(', ')}` })
+    for (const r of ret.itens) {
+      extrato.push({ quando: r.quando, tipo: 'retorno', quantidade: r.unidades, neutro: true,
+        descricao: `Pedido ${r.pedido} cancelado depois de despachado: volta para ${nomeCd(r.cd)} (não conta como venda)` })
     }
-    for (const a of ajustes) {
-      extrato.push({ quando: a.quando, tipo: 'ajuste', quantidade: a.quantidade,
-        descricao: a.quantidade > 0
-          ? 'Entrada sem explicação (devolução que não chegou ao cliente, ajuste ou abastecimento não lançado)'
-          : 'Saída sem explicação (avaria, extravio, ajuste da Magalu ou venda fora dos pedidos)' })
+    if (saidas && !vend.semQtd && !env.semDisponivel) {
+      for (let i = 1; i < serie.length; i++) {
+        const a = serie[i - 1]
+        const b = serie[i]
+        const e = somaEnvios(envios, sku, a.lidoEm, b.lidoEm).unidades
+        const v = somar(vendas, a.lidoEm, b.lidoEm).unidades
+        const diferenca = (b.saldo - a.saldo) - (e - v)
+        if (diferenca === 0) continue
+        const r = somar(retornos, a.lidoEm, b.lidoEm).unidades
+        extrato.push({ quando: b.lidoEm, tipo: 'ajuste', quantidade: diferenca,
+          descricao: diferenca > 0
+            ? `Entrada sem explicação${r ? ` (pode ser retorno ao CD: ${r} un. no período)` : ' (retorno ao CD, ajuste ou abastecimento não lançado)'}`
+            : 'Saída sem explicação (avaria, extravio, ajuste da Magalu ou retorno ainda não recebido)' })
+      }
     }
     extrato.sort((a, b) => ms(a.quando) - ms(b.quando) || ORDEM_TIPO[a.tipo] - ORDEM_TIPO[b.tipo])
-
-    linhas.push({ ...base, acompanhado: true, inicial, enviado: env.unidades, vendido: vend ? vend.unidades : null,
-      esperado, divergencia, motivo, transferencias: tr, extrato })
+    linha.extrato = extrato
+    linhas.push(finalizar(linha))
   }
-  linhas.sort((a, b) => Math.abs(b.divergencia ?? 0) - Math.abs(a.divergencia ?? 0) || (b.informado ?? -1) - (a.informado ?? -1) || a.sku.localeCompare(b.sku))
-  transferencias.sort((a, b) => ms(b.quando) - ms(a.quando))
-  return { linhas, transferencias }
+  linhas.sort((a, b) => Math.abs(b.divergencia ?? 0) - Math.abs(a.divergencia ?? 0)
+    || (b.informado ?? -1) - (a.informado ?? -1) || a.sku.localeCompare(b.sku))
+  return { linhas, ultimaFoto: ultimaGeral?.lidoEm ?? null, totalFotos: ordenadas.length }
 }
 
-const ORDEM_TIPO = { inicial: 0, envio: 1, venda: 2, transferencia: 3, ajuste: 4 }
+const ORDEM_TIPO = { envio: 0, venda: 1, retorno: 2, ajuste: 3, foto: 4 }
 
-export function resumoEstoqueFull(linhas, envios, transferencias, agora = new Date(), janelaDias = 30) {
-  const acompanhados = linhas.filter((l) => l.acompanhado)
-  const comSaldo = linhas.filter((l) => l.informado != null)
-  const limite = agora.getTime() - janelaDias * 86_400_000
+/** SKU parado: sem saldo, sem envio a caminho, sem venda recente e sem diferença. */
+function finalizar(l) {
+  l.parado = (l.informado ?? 0) === 0 && !l.emTransito && l.emAndamento === 0 && !l.vendido30d && !l.divergencia
+  return l
+}
+
+export function resumoEstoqueFull(linhas, envios) {
+  const naFoto = linhas.filter((l) => l.naUltimaFoto)
+  const soma = (k) => naFoto.reduce((s, l) => s + (l[k] ?? 0), 0)
+  const div = linhas.filter((l) => l.divergencia != null && l.divergencia !== 0)
   return {
-    skus: linhas.length,
-    acompanhados: acompanhados.length,
-    semLeitura: linhas.length - acompanhados.length,
-    unidadesFull: comSaldo.length ? comSaldo.reduce((s, l) => s + l.informado, 0) : null,
+    unidadesFull: naFoto.length ? soma('informado') : null,
+    aVenda: soma('aVenda'),
+    bloqueado: soma('bloqueado'),
+    emTransito: soma('emTransito'),
+    skusComSaldo: naFoto.filter((l) => l.informado > 0).length,
+    skusNaFoto: naFoto.length,
     emAndamento: envios.filter((e) => !e.liberado).reduce((s, e) => s + e.totalDefinido, 0),
     enviosEmAndamento: envios.filter((e) => !e.liberado).length,
-    comDivergencia: acompanhados.filter((l) => l.divergencia != null && l.divergencia !== 0).length,
-    semCalculo: acompanhados.filter((l) => l.divergencia == null).length,
-    transferidasJanela: transferencias.filter((t) => ms(t.quando) >= limite).reduce((s, t) => s + t.quantidade, 0),
-    ultimaLeitura: comSaldo.map((l) => l.lidoEm).sort((a, b) => ms(b) - ms(a))[0] ?? null,
+    comDivergencia: div.length,
+    faltam: div.filter((l) => l.divergencia < 0).reduce((s, l) => s - l.divergencia, 0),
+    sobram: div.filter((l) => l.divergencia > 0).reduce((s, l) => s + l.divergencia, 0),
+    vendido30d: linhas.length && linhas.every((l) => l.vendido30d == null) ? null : linhas.reduce((s, l) => s + (l.vendido30d ?? 0), 0),
+    emRetorno30d: linhas.reduce((s, l) => s + (l.emRetorno30d ?? 0), 0),
   }
 }
 
-export function filtrarEstoqueFull(linhas, { filtro = 'todos', busca = '' } = {}) {
-  const q = busca.trim().toLowerCase()
-  return linhas.filter((l) => {
-    if (filtro === 'divergencia' && !(l.divergencia != null && l.divergencia !== 0)) return false
-    if (filtro === 'transferidos' && l.transferencias.length === 0) return false
-    if (filtro === 'sem_leitura' && l.acompanhado) return false
-    if (!q) return true
-    return l.sku.toLowerCase().includes(q) || (l.titulo ?? '').toLowerCase().includes(q)
-  })
+/** Abas: ativos (esconde SKU parado), com diferença, todos. A busca procura em TODOS. */
+export function filtrarEstoqueFull(linhas, { filtro = 'ativos', busca = '' } = {}) {
+  const q = norm(busca)
+  if (q) {
+    return linhas.filter((l) => norm(l.sku).includes(q) || norm(l.titulo).includes(q) || norm(l.codigoMagalu).includes(q))
+  }
+  if (filtro === 'divergencia') return linhas.filter((l) => l.divergencia != null && l.divergencia !== 0)
+  if (filtro === 'ativos') return linhas.filter((l) => !l.parado)
+  return linhas
 }
 
 // --- Formulário de abastecimento ------------------------------------------------------

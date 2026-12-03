@@ -39,20 +39,28 @@ Telas que só dependem de pedidos e catálogo: **Vendas Hoje**, **Tarefas**, **P
   Devoluções, Reclamações, Recebíveis (Estoque Full: ver abaixo).
 
 ## Estoque Full (03/12/2026) — aba de Anúncios (`/anuncios?tela=full`)
-- Migration `20261203120000_magalu_estoque_full.sql`: `stock_branches` (saldo por CD, último lido),
-  `stock_movements` (só o que mudou; 1ª leitura de cada SKU = `inicial`), `full_envios` +
-  `full_envio_itens` (abastecimentos lançados à mão, campos da tela Fulfillment > Abastecimentos)
-  e a RPC `salvar_envio_full` (envio + itens de uma vez).
-- O sync de SKUs grava o saldo por CD (`estoquePorCd`, `movimentosDeEstoque` em `logic.ts`); CD =
-  `branch.id` da resposta de `/stocks/{sku}`, só canal Magalu, AVAILABLE e RESERVED.
-- Conta (`features/estoqueFull/estoqueFull.mapper.js`): esperado = inicial + abastecido
-  (quantidade "Disponível", a partir de "Estoque disponível") − vendido; divergência =
-  informado − esperado, até a última leitura. Abastecimento liberado antes do início é
-  histórico. Transferência entre CDs é PROVÁVEL (um CD perde, outro ganha, descontadas vendas e
-  abastecimentos da janela). Diferença que sobra vira linha "sem explicação" no extrato.
-- Ainda não feito: devoluções (`sac.yaml`: não entregue volta ao CD; devolvida pelo cliente
-  volta para a loja) e abastecimentos pela API (`stock`). Hoje a entrada sem explicação aparece
-  como divergência positiva.
+⚠️ **Medido em 03/12/2026:** `GET /portfolios/stocks/{sku}` é o estoque PRÓPRIO do seller (o
+"Estoque" do card no painel), NÃO o do Full (a etiqueta "Full" do card): 7980 = 0 na API e 32 no Full.
+`services.magalu.com/logistics/v1/inventories` (spec `stock`, por CD + kardex) responde **403** para o
+app e a spec não lista escopo; `/logistics/v1/schedules` (spec `stockscheduling`, sem `servers`) dá 404
+em `api.magalu.com`. `GET /seller/v1/logistics/warehouses` só traz o depósito do próprio seller.
+- **Saldo do Full = planilha "Estoque" do painel de Fulfillment**, que a equipe sobe na tela (.xlsx lido
+  no navegador por `src/lib/xlsx.js`, sem dependência). Cada upload é uma FOTO (`full_fotos` +
+  `full_foto_itens`, RPC `salvar_foto_full`; mesma "Última atualização" substitui). Colunas: Código
+  referência (= SKU), Código Magalu, À venda, Bloqueado, Em trânsito, Programado, Venda 30 dias.
+  Saldo = À venda + Bloqueado. 1ª foto: 03/12/2026 12:47 (loja GENPUB.199c, 48 SKUs, 261 un.).
+- **Vendas do Full vêm dos pedidos**: entrega com `shipping.provider.extras.is_fulfillment = true`
+  (`logistic_network.id = fulfillment`); o CD está em `branch.external_id` (300, 991, 2900, 1500…).
+  Entrega do estoque próprio vem como `postagem`. Cancelada antes de sair não conta; cancelada depois
+  de despachada (`shipped_at` ou `returns[]`) é RETORNO ao CD (fora da venda, mostrado à parte).
+- Conta (`estoqueFull.mapper.js`): esperado = 1ª foto + abastecido ("Disponível", a partir de
+  "Estoque disponível") − vendas do Full; diferença = última foto − esperado. Entre cada par de fotos o
+  que sobra vira "sem explicação" no extrato. Só uma foto = sem diferença (null). CD que vende um SKU
+  sem abastecimento lançado para ele = recebeu por transferência.
+- Abastecimentos continuam lançados à mão (`full_envios`, RPC `salvar_envio_full`); "CD de destino"
+  vale pelo número.
+- `stock_branches`/`stock_movements` (migration `20261203120000`) seguem gravadas pelo sync, mas a tela
+  não usa mais: o CD vem vazio e o número é o estoque próprio.
 
 ## Análise financeira: frete real e intermediação (22/10/2026)
 `magalu-sync` `kind: "financeiro"` lê `GET /seller/v1/financial-analysis/orders` (par de datas
