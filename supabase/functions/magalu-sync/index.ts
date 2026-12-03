@@ -14,7 +14,7 @@ import { createClient } from "../_shared/supabase-schema.ts"
 import { cronOuUsuario, naoAutorizado } from "../_shared/cron-auth.ts"
 import { filtrarLojas, lojasDoUsuario, negarLoja, respostaLojaNegada, TODAS } from "../_shared/hub-lojas.ts"
 import { carregarConfig, listaDaResposta, mgGet, tokenValido, type Credencial } from "../_shared/magalu-api.ts"
-import { estoqueDaResposta, janelas15Dias, mapPedido, mapSku, mapTransacoes, semRepetidas, versaoMaisRecente, pedidosMudados, precoDaResposta } from "./logic.ts"
+import { estoqueDaResposta, estoquePorCd, janelas15Dias, mapPedido, mapSku, mapTransacoes, movimentosDeEstoque, semRepetidas, versaoMaisRecente, pedidosMudados, precoDaResposta, type SaldoCd } from "./logic.ts"
 
 const CAMINHO_SKUS = "/seller/v1/portfolios/skus"
 const CAMINHO_PEDIDOS = "/seller/v1/orders"
@@ -81,7 +81,9 @@ async function gravarParcial(supabase: Sb, linhas: Record<string, unknown>[]) {
  * Preço e estoque vêm de uma rota por SKU (a lista não traz). O que não foi lido mantém o
  * valor anterior: nunca grava null por cima de um preço conhecido.
  */
-async function precosEEstoques(supabase: Sb, accountId: string, token: string, skus: string[], prazo: number): Promise<number> {
+async function precosEEstoques(
+  supabase: Sb, accountId: string, token: string, skus: string[], prazo: number, cds: SaldosCd | null,
+): Promise<number> {
   let semLeitura = 0
   const fila = [...skus]
   const linhas: Record<string, unknown>[] = []
@@ -99,31 +101,90 @@ async function precosEEstoques(supabase: Sb, accountId: string, token: string, s
       if (preco) { linha.price = preco.price; linha.list_price = preco.list_price }
       const estoque = e.status === 200 ? estoqueDaResposta(e.body) : null
       if (estoque !== null) linha.stock = estoque
+      const porCd = e.status === 200 ? estoquePorCd(e.body) : null
+      if (porCd && cds) cds.leituras.push({ sku, saldos: porCd, quando: new Date().toISOString() })
       if (!preco || estoque === null) semLeitura++
       if (Object.keys(linha).length > 2) linhas.push(linha)
     }
   }
   await Promise.all(Array.from({ length: 4 }, trabalhador))
   if (linhas.length) await gravarParcial(supabase, linhas)
+  // Falha no estoque por CD não derruba o sync do catálogo: a rodada fica PARCIAL com o motivo.
+  if (cds) try { await gravarEstoquePorCd(supabase, accountId, cds) } catch (e) { cds.erro ??= String((e as Error).message ?? e) }
   return semLeitura
+}
+
+/** Saldo por CD já guardado da loja (último lido) + leituras desta rodada ainda não gravadas. */
+type SaldosCd = { anterior: Map<string, SaldoCd[]>; leituras: { sku: string; saldos: SaldoCd[]; quando: string }[]; erro?: string }
+
+async function carregarSaldosCd(supabase: Sb, accountId: string): Promise<SaldosCd> {
+  const anterior = new Map<string, SaldoCd[]>()
+  for (let de = 0; ; de += 1000) {
+    const { data, error } = await supabase.from("stock_branches")
+      .select("sku, branch_id, branch_name, type, quantity")
+      .eq("account_id", accountId)
+      .order("sku").order("branch_id").order("type")
+      .range(de, de + 999)
+    if (error) throw new Error(`Falha ao ler estoque por CD: ${error.message}`)
+    for (const r of data ?? []) {
+      const lista = anterior.get(r.sku) ?? []
+      lista.push({ branch_id: r.branch_id, branch_name: r.branch_name, type: r.type, quantity: r.quantity })
+      anterior.set(r.sku, lista)
+    }
+    if (!data || data.length < 1000) break
+  }
+  return { anterior, leituras: [] }
+}
+
+/**
+ * Grava o saldo por CD lido e os movimentos (só onde mudou). É o que alimenta o controle
+ * do Full: saldo inicial, transferências entre CDs e divergências.
+ */
+async function gravarEstoquePorCd(supabase: Sb, accountId: string, cds: SaldosCd) {
+  const saldos: Record<string, unknown>[] = []
+  const movimentos: Record<string, unknown>[] = []
+  for (const l of cds.leituras) {
+    const r = movimentosDeEstoque(accountId, l.sku, cds.anterior.get(l.sku) ?? [], l.saldos, l.quando)
+    saldos.push(...r.saldos)
+    movimentos.push(...r.movimentos)
+    cds.anterior.set(l.sku, r.saldos.map(({ branch_id, branch_name, type, quantity }) => ({ branch_id, branch_name, type, quantity })))
+  }
+  cds.leituras = []
+  // Movimento primeiro: se o saldo gravasse e o movimento não, a mudança se perderia.
+  for (let i = 0; i < movimentos.length; i += 500) {
+    const { error } = await supabase.from("stock_movements").insert(movimentos.slice(i, i + 500))
+    if (error) throw new Error(`Falha ao gravar movimentos de estoque: ${error.message}`)
+  }
+  for (let i = 0; i < saldos.length; i += 500) {
+    const { error } = await supabase.from("stock_branches")
+      .upsert(saldos.slice(i, i + 500), { onConflict: "account_id,sku,branch_id,type" })
+    if (error) throw new Error(`Falha ao gravar estoque por CD: ${error.message}`)
+  }
 }
 
 async function syncSkus(supabase: Sb, cred: Credencial, token: string, prazo: number): Promise<Resultado> {
   const inicio = new Date().toISOString()
   let semPrecoOuEstoque = 0
+  // Sem o saldo anterior não dá para calcular movimento: a rodada segue sem estoque por CD
+  // (e para de gravá-lo depois da primeira falha).
+  let cds: SaldosCd
+  try { cds = await carregarSaldosCd(supabase, cred.account_id) } catch (e) {
+    cds = { anterior: new Map(), leituras: [], erro: String((e as Error).message ?? e) }
+  }
   const r = await paginar(token, CAMINHO_SKUS, prazo, { _sort: "sku:asc" }, async (itens) => {
     const linhas = itens.map((i) => mapSku(cred.account_id, i, inicio)).filter((l) => l !== null)
     if (linhas.length) {
       const { error } = await supabase.from("skus").upsert(linhas, { onConflict: "account_id,sku" })
       if (error) throw new Error(`Falha ao gravar SKUs: ${error.message}`)
-      semPrecoOuEstoque += await precosEEstoques(supabase, cred.account_id, token, linhas.map((l) => l.sku), prazo)
+      semPrecoOuEstoque += await precosEEstoques(supabase, cred.account_id, token, linhas.map((l) => l.sku), prazo, cds.erro ? null : cds)
     }
     return true
   })
   // SKU sem preço/estoque lido deixa a rodada PARCIAL e diz quantos.
-  const final: Resultado = semPrecoOuEstoque > 0
+  let final: Resultado = semPrecoOuEstoque > 0
     ? { ...r, truncated: true, error: r.error ?? `${semPrecoOuEstoque} SKU(s) sem preço ou estoque lido nesta rodada` }
     : r
+  if (cds.erro) final = { ...final, truncated: true, error: final.error ?? `Estoque por CD não gravado: ${cds.erro}` }
   await registrar(supabase, cred.account_id, "skus", inicio, final)
   return final
 }

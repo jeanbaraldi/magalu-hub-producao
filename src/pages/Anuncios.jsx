@@ -11,10 +11,54 @@ import { useAnunciosData } from '../features/anuncios/useAnunciosData'
 import { agruparFamilias, contarAbas, contarSubfiltros, filtrarSkus, ordenarSkus } from '../features/anuncios/anuncios.mapper'
 import { PAGE_SIZE } from '../features/anuncios/anuncios.constants'
 import { inteiro } from '../components/magalu/formatos'
+import ChipGroup from '../components/magalu/ChipGroup'
+import { useEstoqueFullData } from '../features/estoqueFull/useEstoqueFullData'
+import { ABAS_ANUNCIOS } from '../features/estoqueFull/estoqueFull.constants'
+import { useUrlParam } from '../hooks/useUrlParam'
+import AnunciosEstoqueFull from './AnunciosEstoqueFull'
 
 const GRADE = 'grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-3'
 
 export default function Anuncios() {
+  const [tela, setTela] = useUrlParam('tela', 'portfolio', { allowed: ABAS_ANUNCIOS.map((a) => a.value) })
+  const seletor = <ChipGroup ariaLabel="Visão de Anúncios" options={ABAS_ANUNCIOS} value={tela} onChange={setTela} />
+  return tela === 'full' ? <EstoqueFullTela seletor={seletor} /> : <PortfolioTela seletor={seletor} />
+}
+
+/** Estoque Full: abastecimentos, vendas, transferências entre CDs e divergências. */
+function EstoqueFullTela({ seletor }) {
+  const dados = useEstoqueFullData()
+  if (!dados.isConnected) {
+    return (
+      <div className="animate-fade-in">
+        <PageHeader title="Anúncios" />
+        <ConecteLoja />
+      </div>
+    )
+  }
+  return (
+    <div className="animate-fade-in">
+      <PageHeader
+        title="Anúncios"
+        subtitle="Estoque no Full: abastecimentos, vendas e transferências entre CDs"
+        wrapActions
+        actions={(
+          <div className="flex items-center flex-wrap gap-2">
+            {seletor}
+            <button type="button" onClick={dados.refetch} disabled={dados.loading} className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition-colors disabled:opacity-50">
+              <RefreshCw aria-hidden="true" size={14} className={dados.loading ? 'animate-spin' : ''} />Recarregar
+            </button>
+          </div>
+        )}
+      />
+      <div className="px-4 sm:px-6 lg:px-8 pb-4 sm:pb-6 lg:pb-8">
+        <AnunciosEstoqueFull dados={dados} />
+      </div>
+    </div>
+  )
+}
+
+function PortfolioTela({ seletor }) {
   const [aba, setAba] = useState('todos')
   const [sub, setSub] = useState('todos')
   const [busca, setBusca] = useState('')
@@ -58,6 +102,7 @@ export default function Anuncios() {
         wrapActions
         actions={(
           <div className="flex items-center flex-wrap gap-2">
+            {seletor}
             <Link to="/produtos" className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition-colors">
               <Package aria-hidden="true" size={14} />Custos dos produtos
             </Link>

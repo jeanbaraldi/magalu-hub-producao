@@ -303,3 +303,78 @@ export function janelas15Dias(dias: number, agoraMs: number): { de: number; ate:
   for (let ate = agoraMs; ate > inicio; ate -= PASSO) out.push({ de: Math.max(inicio, ate - PASSO), ate })
   return out
 }
+
+// ---------------------------------------------------------------------------------------
+// Estoque por CD (controle do Full)
+// ---------------------------------------------------------------------------------------
+
+/** Tipos de saldo guardados por CD: AVAILABLE (vendável) e RESERVED (preso a pedido). */
+const TIPOS_GUARDADOS = new Set(["AVAILABLE", "RESERVED"])
+
+export type SaldoCd = { branch_id: string; branch_name: string | null; type: string; quantity: number }
+
+/**
+ * GET /stocks/{sku} -> saldo por CD (branch) e tipo, só do canal Magalu.
+ * null quando não dá para saber (lista vazia ou quantidade ilegível): nesse caso o saldo
+ * anterior fica como está, nunca vira zero. CD sem identificação fica com branch_id "".
+ * Mesmo CD + tipo repetido soma.
+ */
+export function estoquePorCd(body: unknown): SaldoCd[] | null {
+  const linhas = ehObj(body) && Array.isArray(body.results) ? body.results.filter(ehObj) : []
+  const doMagalu = linhas.filter((l) =>
+    TIPOS_GUARDADOS.has(String(l.type ?? "").toUpperCase()) &&
+    (!ehObj(l.channel) || (l.channel as Obj).id === CANAL_MAGALU))
+  if (!doMagalu.some((l) => String(l.type ?? "").toUpperCase() === "AVAILABLE")) return null
+  const mapa = new Map<string, SaldoCd>()
+  for (const l of doMagalu) {
+    const q = inteiro(l.quantity)
+    if (q === null) return null
+    const branch = ehObj(l.branch) ? l.branch as Obj : {}
+    const branch_id = texto(branch.id) ?? ""
+    const type = String(l.type).toUpperCase()
+    const chave = `${branch_id}|${type}`
+    const atual = mapa.get(chave)
+    if (atual) atual.quantity += q
+    else mapa.set(chave, { branch_id, branch_name: texto(branch.name), type, quantity: q })
+  }
+  return [...mapa.values()]
+}
+
+export type LinhaSaldo = SaldoCd & { account_id: string; sku: string; read_at: string }
+export type Movimento = {
+  account_id: string; sku: string; branch_id: string; branch_name: string | null; type: string
+  before: number | null; after: number; delta: number; kind: "inicial" | "mudanca"; observed_at: string
+}
+
+/**
+ * Compara a leitura de agora com o último saldo guardado do SKU.
+ * - SKU nunca lido: cada CD vira movimento "inicial" (ponto de partida do extrato);
+ * - CD novo num SKU já acompanhado: mudança a partir de 0;
+ * - CD que sumiu da resposta (com saldo antes): mudança para 0.
+ * Devolve os saldos a gravar (todos, para marcar `read_at`) e só os movimentos com diferença.
+ */
+export function movimentosDeEstoque(
+  accountId: string, sku: string, anterior: SaldoCd[], atual: SaldoCd[], quando: string,
+): { saldos: LinhaSaldo[]; movimentos: Movimento[] } {
+  const chave = (s: SaldoCd) => `${s.branch_id}|${s.type}`
+  const antes = new Map(anterior.map((s) => [chave(s), s]))
+  const agora = new Map(atual.map((s) => [chave(s), s]))
+  for (const [k, s] of antes) {
+    if (!agora.has(k) && s.quantity !== 0) agora.set(k, { ...s, quantity: 0 })
+  }
+  const primeiraVez = anterior.length === 0
+  const saldos: LinhaSaldo[] = []
+  const movimentos: Movimento[] = []
+  for (const [k, s] of agora) {
+    saldos.push({ ...s, account_id: accountId, sku, read_at: quando })
+    const a = antes.get(k)
+    const before = a ? a.quantity : (primeiraVez ? null : 0)
+    if (before === s.quantity) continue
+    movimentos.push({
+      account_id: accountId, sku, branch_id: s.branch_id, branch_name: s.branch_name, type: s.type,
+      before, after: s.quantity, delta: s.quantity - (before ?? 0),
+      kind: primeiraVez ? "inicial" : "mudanca", observed_at: quando,
+    })
+  }
+  return { saldos, movimentos }
+}

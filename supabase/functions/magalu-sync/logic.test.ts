@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1"
-import { dinheiro, estoqueDaResposta, mapPedido, mapSku, pedidoContaComoVenda, pedidosMudados, precoDaResposta, CANAL_MAGALU, janelas15Dias, mapTransacoes, semRepetidas, versaoMaisRecente } from "./logic.ts"
+import { dinheiro, estoqueDaResposta, estoquePorCd, movimentosDeEstoque, mapPedido, mapSku, pedidoContaComoVenda, pedidosMudados, precoDaResposta, CANAL_MAGALU, janelas15Dias, mapTransacoes, semRepetidas, versaoMaisRecente } from "./logic.ts"
 
 const AGORA = "2026-10-21T12:00:00.000Z"
 const brl = (centavos: number) => ({ total: centavos, normalizer: 100, currency: "BRL" })
@@ -136,4 +136,36 @@ Deno.test("versaoMaisRecente: um registro por pedido, o de updated_at mais novo"
     { id: "c", extras: { order_code: "2" }, updated_at: "2026-10-12T00:00:00Z" },
   ]) as any[]
   if (r.length !== 2 || r.find((x) => x.extras.order_code === "1").id !== "a") throw new Error(JSON.stringify(r))
+})
+
+Deno.test("estoquePorCd: separa CD e tipo, só canal Magalu, vazio é null", () => {
+  const body = { results: [
+    { channel: { id: CANAL_MAGALU }, type: "AVAILABLE", quantity: 3, branch: { id: "cd1" } },
+    { channel: { id: CANAL_MAGALU }, type: "AVAILABLE", quantity: 2, branch: { id: "cd2", name: "CD 300" } },
+    { channel: { id: CANAL_MAGALU }, type: "RESERVED", quantity: 1, branch: { id: "cd1" } },
+    { channel: { id: "outro" }, type: "AVAILABLE", quantity: 50, branch: { id: "cd1" } },
+  ] }
+  assertEquals(estoquePorCd(body), [
+    { branch_id: "cd1", branch_name: null, type: "AVAILABLE", quantity: 3 },
+    { branch_id: "cd2", branch_name: "CD 300", type: "AVAILABLE", quantity: 2 },
+    { branch_id: "cd1", branch_name: null, type: "RESERVED", quantity: 1 },
+  ])
+  assertEquals(estoquePorCd({ results: [] }), null)
+  assertEquals(estoquePorCd({ results: [{ type: "AVAILABLE", quantity: "x" }] }), null)
+})
+
+Deno.test("movimentosDeEstoque: inicial, transferência e CD que some", () => {
+  const S = (branch_id: string, quantity: number) => ({ branch_id, branch_name: null, type: "AVAILABLE", quantity })
+  const ini = movimentosDeEstoque("t1", "A", [], [S("cd1", 10)], AGORA)
+  assertEquals(ini.movimentos.map((m) => [m.kind, m.before, m.after]), [["inicial", null, 10]])
+
+  const igual = movimentosDeEstoque("t1", "A", [S("cd1", 10)], [S("cd1", 10)], AGORA)
+  assertEquals(igual.movimentos.length, 0)
+  assertEquals(igual.saldos.length, 1)
+
+  const transf = movimentosDeEstoque("t1", "A", [S("cd1", 10)], [S("cd1", 6), S("cd2", 4)], AGORA)
+  assertEquals(transf.movimentos.map((m) => [m.branch_id, m.kind, m.delta]), [["cd1", "mudanca", -4], ["cd2", "mudanca", 4]])
+
+  const sumiu = movimentosDeEstoque("t1", "A", [S("cd1", 6), S("cd2", 4)], [S("cd2", 10)], AGORA)
+  assertEquals(sumiu.movimentos.map((m) => [m.branch_id, m.after, m.delta]).sort(), [["cd1", 0, -6], ["cd2", 10, 6]])
 })
