@@ -25,7 +25,7 @@ export default function Anuncios() {
   return tela === 'full' ? <EstoqueFullTela seletor={seletor} /> : <PortfolioTela seletor={seletor} />
 }
 
-/** Estoque Full: abastecimentos, vendas, transferências entre CDs e divergências. */
+/** Estoque Full: planilha do Fulfillment, abastecimentos, vendas do Full, retornos e diferença. */
 function EstoqueFullTela({ seletor }) {
   const dados = useEstoqueFullData()
   if (!dados.isConnected) {
@@ -40,7 +40,7 @@ function EstoqueFullTela({ seletor }) {
     <div className="animate-fade-in">
       <PageHeader
         title="Anúncios"
-        subtitle="Estoque no Full: abastecimentos, vendas e transferências entre CDs"
+        subtitle="Estoque no Full: planilha da Magalu, abastecimentos, vendas do Full e retornos"
         wrapActions
         actions={(
           <div className="flex items-center flex-wrap gap-2">
