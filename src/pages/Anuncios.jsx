@@ -10,8 +10,57 @@ import SkuCard from '../components/anuncios/SkuCard'
 import { useAnunciosData } from '../features/anuncios/useAnunciosData'
 import { filtrarSkus } from '../features/anuncios/anuncios.mapper'
 import { FILTROS, PAGE_SIZE } from '../features/anuncios/anuncios.constants'
+import { useEstoqueFullData } from '../features/estoqueFull/useEstoqueFullData'
+import { ABAS_ANUNCIOS } from '../features/estoqueFull/estoqueFull.constants'
+import { useUrlParam } from '../hooks/useUrlParam'
+import AnunciosEstoqueFull from './AnunciosEstoqueFull'
 
 export default function Anuncios() {
+  const [aba, setAba] = useUrlParam('aba', 'portfolio', { allowed: ABAS_ANUNCIOS.map((a) => a.value) })
+  if (aba === 'full') return <EstoqueFullTela aba={aba} setAba={setAba} />
+  return <PortfolioTela aba={aba} setAba={setAba} />
+}
+
+function Cabecalho({ aba, setAba, loading, refetch }) {
+  return (
+    <PageHeader
+      title="Anúncios"
+      subtitle={aba === 'full' ? 'Controle do estoque no Full: abastecimentos, vendas e transferências entre CDs' : 'SKUs do portfólio da loja na Magalu'}
+      actions={(
+        <div className="flex items-center gap-2">
+          <ChipGroup ariaLabel="Aba" options={ABAS_ANUNCIOS} value={aba} onChange={setAba} />
+          <button type="button" onClick={refetch} disabled={loading} className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+            <RefreshCw aria-hidden="true" size={14} className={loading ? 'animate-spin' : ''} /> Atualizar
+          </button>
+        </div>
+      )}
+    />
+  )
+}
+
+function EstoqueFullTela({ aba, setAba }) {
+  const dados = useEstoqueFullData()
+  if (!dados.isConnected) return <SemLoja />
+  return (
+    <div className="animate-fade-in">
+      <Cabecalho aba={aba} setAba={setAba} loading={dados.loading} refetch={dados.refetch} />
+      <div className="p-4 sm:p-6 lg:p-8">
+        <AnunciosEstoqueFull dados={dados} />
+      </div>
+    </div>
+  )
+}
+
+function SemLoja() {
+  return (
+    <div className="animate-fade-in">
+      <PageHeader title="Anúncios" />
+      <ConecteLoja />
+    </div>
+  )
+}
+
+function PortfolioTela({ aba, setAba }) {
   const [busca, setBusca] = useState('')
   const [filtro, setFiltro] = useState('todos')
   const [limite, setLimite] = useState(PAGE_SIZE)
@@ -19,26 +68,11 @@ export default function Anuncios() {
   const filtrados = useMemo(() => filtrarSkus(rows, { filtro, busca }), [rows, filtro, busca])
   useEffect(() => { setLimite(PAGE_SIZE) }, [filtro, busca])
 
-  if (!isConnected) {
-    return (
-      <div className="animate-fade-in">
-        <PageHeader title="Anúncios" />
-        <ConecteLoja />
-      </div>
-    )
-  }
+  if (!isConnected) return <SemLoja />
 
   return (
     <div className="animate-fade-in">
-      <PageHeader
-        title="Anúncios"
-        subtitle="SKUs do portfólio da loja na Magalu"
-        actions={(
-          <button type="button" onClick={refetch} disabled={loading} className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
-            <RefreshCw aria-hidden="true" size={14} className={loading ? 'animate-spin' : ''} /> Atualizar
-          </button>
-        )}
-      />
+      <Cabecalho aba={aba} setAba={setAba} loading={loading} refetch={refetch} />
       <div className="p-4 sm:p-6 lg:p-8 space-y-5">
         <AnunciosResumo resumo={resumo} loading={loading} />
         <div className="flex flex-wrap items-center gap-3">
