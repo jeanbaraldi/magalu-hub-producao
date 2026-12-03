@@ -82,7 +82,7 @@ async function gravarParcial(supabase: Sb, linhas: Record<string, unknown>[]) {
  * valor anterior: nunca grava null por cima de um preço conhecido.
  */
 async function precosEEstoques(
-  supabase: Sb, accountId: string, token: string, skus: string[], prazo: number, cds: SaldosCd,
+  supabase: Sb, accountId: string, token: string, skus: string[], prazo: number, cds: SaldosCd | null,
 ): Promise<number> {
   let semLeitura = 0
   const fila = [...skus]
@@ -102,19 +102,20 @@ async function precosEEstoques(
       const estoque = e.status === 200 ? estoqueDaResposta(e.body) : null
       if (estoque !== null) linha.stock = estoque
       const porCd = e.status === 200 ? estoquePorCd(e.body) : null
-      if (porCd) cds.leituras.push({ sku, saldos: porCd, quando: new Date().toISOString() })
+      if (porCd && cds) cds.leituras.push({ sku, saldos: porCd, quando: new Date().toISOString() })
       if (!preco || estoque === null) semLeitura++
       if (Object.keys(linha).length > 2) linhas.push(linha)
     }
   }
   await Promise.all(Array.from({ length: 4 }, trabalhador))
   if (linhas.length) await gravarParcial(supabase, linhas)
-  await gravarEstoquePorCd(supabase, accountId, cds)
+  // Falha no estoque por CD não derruba o sync do catálogo: a rodada fica PARCIAL com o motivo.
+  if (cds) try { await gravarEstoquePorCd(supabase, accountId, cds) } catch (e) { cds.erro ??= String((e as Error).message ?? e) }
   return semLeitura
 }
 
 /** Saldo por CD já guardado da loja (último lido) + leituras desta rodada ainda não gravadas. */
-type SaldosCd = { anterior: Map<string, SaldoCd[]>; leituras: { sku: string; saldos: SaldoCd[]; quando: string }[] }
+type SaldosCd = { anterior: Map<string, SaldoCd[]>; leituras: { sku: string; saldos: SaldoCd[]; quando: string }[]; erro?: string }
 
 async function carregarSaldosCd(supabase: Sb, accountId: string): Promise<SaldosCd> {
   const anterior = new Map<string, SaldoCd[]>()
@@ -164,20 +165,26 @@ async function gravarEstoquePorCd(supabase: Sb, accountId: string, cds: SaldosCd
 async function syncSkus(supabase: Sb, cred: Credencial, token: string, prazo: number): Promise<Resultado> {
   const inicio = new Date().toISOString()
   let semPrecoOuEstoque = 0
-  const cds = await carregarSaldosCd(supabase, cred.account_id)
+  // Sem o saldo anterior não dá para calcular movimento: a rodada segue sem estoque por CD
+  // (e para de gravá-lo depois da primeira falha).
+  let cds: SaldosCd
+  try { cds = await carregarSaldosCd(supabase, cred.account_id) } catch (e) {
+    cds = { anterior: new Map(), leituras: [], erro: String((e as Error).message ?? e) }
+  }
   const r = await paginar(token, CAMINHO_SKUS, prazo, { _sort: "sku:asc" }, async (itens) => {
     const linhas = itens.map((i) => mapSku(cred.account_id, i, inicio)).filter((l) => l !== null)
     if (linhas.length) {
       const { error } = await supabase.from("skus").upsert(linhas, { onConflict: "account_id,sku" })
       if (error) throw new Error(`Falha ao gravar SKUs: ${error.message}`)
-      semPrecoOuEstoque += await precosEEstoques(supabase, cred.account_id, token, linhas.map((l) => l.sku), prazo, cds)
+      semPrecoOuEstoque += await precosEEstoques(supabase, cred.account_id, token, linhas.map((l) => l.sku), prazo, cds.erro ? null : cds)
     }
     return true
   })
   // SKU sem preço/estoque lido deixa a rodada PARCIAL e diz quantos.
-  const final: Resultado = semPrecoOuEstoque > 0
+  let final: Resultado = semPrecoOuEstoque > 0
     ? { ...r, truncated: true, error: r.error ?? `${semPrecoOuEstoque} SKU(s) sem preço ou estoque lido nesta rodada` }
     : r
+  if (cds.erro) final = { ...final, truncated: true, error: final.error ?? `Estoque por CD não gravado: ${cds.erro}` }
   await registrar(supabase, cred.account_id, "skus", inicio, final)
   return final
 }
