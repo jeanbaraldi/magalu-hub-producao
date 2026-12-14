@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase'
 import { lerXlsx } from '../../lib/xlsx'
 import { lerTudo, lerPedidos, lerSkus } from '../magalu/magaluDb'
 import { useGestaoConfig } from '../magalu/useGestaoConfig'
-import { lerPlanilhaFull, mapEnvio, mapFoto, montarEstoqueFull, resumoEstoqueFull } from './estoqueFull.mapper'
+import { conferirLojaDaPlanilha, lerPlanilhaFull, mapEnvio, mapFoto, montarEstoqueFull, resumoEstoqueFull } from './estoqueFull.mapper'
 
 const SEM_TITULOS = new Map()
 const DIA = 86_400_000
@@ -63,18 +63,25 @@ export function useEstoqueFullData() {
   const envios = daConta ? estado.envios : []
   const resumo = useMemo(() => resumoEstoqueFull(calculo.linhas, envios), [calculo, envios])
 
-  /** Lê o .xlsx no navegador e grava a foto. Devolve { lidoEm, skus } para a tela confirmar. */
-  const subirPlanilha = useCallback(async (arquivo) => {
+  /**
+   * Lê o .xlsx no navegador e grava a foto. Devolve { lidoEm, skus }, ou { confirmar } quando a
+   * planilha parece ser de outra loja (a tela pergunta e chama de novo com { forcar: true }).
+   */
+  const subirPlanilha = useCallback(async (arquivo, { forcar = false } = {}) => {
     if (!contaId) return null
     const lida = lerPlanilhaFull(await lerXlsx(await arquivo.arrayBuffer()))
     if (lida.erro) throw new Error(lida.erro)
+    const loja = conferirLojaDaPlanilha(lida.itens, estado.conta === contaId ? estado.titulos : new Map())
+    if (loja.suspeita && !forcar) {
+      return { confirmar: `Só ${loja.naLoja} dos ${loja.total} SKUs desta planilha estão no catálogo da loja selecionada. Ela parece ser de OUTRA loja. Gravar mesmo assim nesta loja?` }
+    }
     const { error } = await supabase.rpc('salvar_foto_full', {
       p_foto: { account_id: contaId, lido_em: lida.lidoEm, arquivo: arquivo.name }, p_itens: lida.itens,
     })
     if (error) throw new Error(error.message)
     await carregar()
     return { lidoEm: lida.lidoEm, skus: lida.itens.length }
-  }, [contaId, carregar])
+  }, [contaId, carregar, estado.conta, estado.titulos])
 
   const excluirFoto = useCallback(async (id) => {
     const { error } = await supabase.from('full_fotos').delete().eq('id', id).eq('account_id', contaId)

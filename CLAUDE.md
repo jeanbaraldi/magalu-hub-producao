@@ -61,6 +61,10 @@ em `api.magalu.com`. `GET /seller/v1/logistics/warehouses` só traz o depósito 
   quantidade) · Deveria ter (com a conta escrita: "sobra + o que chegou − vendidas") · No Full hoje
   (última planilha) · Diferença. A sobra é a CALCULADA antes do último abastecimento (`linha.corrido`),
   nunca o número da Magalu, para perda antiga não sumir. Deveria ter < 0 = falta lançar abastecimento.
+- ⚠️ **Planilha na loja errada** (14/12/2026): a de uma loja foi subida nas duas (a planilha não diz a
+  loja). O upload confere os SKUs com o catálogo da loja selecionada (`conferirLojaDaPlanilha`): menos
+  da metade no catálogo pede confirmação. Abastecimentos de jul–dez/2026 das duas lojas lançados pelos
+  prints em 14/12 (GENPUB.199c: 8, dois a caminho; GENPUB.32f0 Zé Grande: 7).
 - Abastecimentos continuam lançados à mão (`full_envios`, RPC `salvar_envio_full`); "CD de destino"
   vale pelo número.
 - `stock_branches`/`stock_movements` (migration `20261203120000`) seguem gravadas pelo sync, mas a tela

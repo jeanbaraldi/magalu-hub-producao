@@ -120,6 +120,18 @@ export function lerPlanilhaFull(linhas) {
   return { lidoEm, itens }
 }
 
+/**
+ * A planilha é da loja selecionada? Compara os SKUs com o catálogo da loja. Menos da metade no
+ * catálogo = provavelmente planilha de outra loja (medido em 14/12/2026: a planilha de uma loja
+ * foi subida nas duas). O catálogo pode estar incompleto, por isso pede confirmação, não recusa.
+ */
+export function conferirLojaDaPlanilha(itens, catalogo) {
+  const total = itens.length
+  const naLoja = itens.filter((i) => catalogo.has(String(i.sku))).length
+  const suspeita = catalogo.size > 0 && total > 0 && naLoja / total < 0.5
+  return { total, naLoja, suspeita }
+}
+
 /** Foto do banco -> { id, lidoEm, arquivo, itens } (itens com saldo = à venda + bloqueado). */
 export function mapFoto(f) {
   return {

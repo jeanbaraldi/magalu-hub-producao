@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   mapEnvio, mapFoto, montarEstoqueFull, resumoEstoqueFull, filtrarEstoqueFull, saidasDoFull,
-  lerPlanilhaFull, dataDaPlanilha, cdDoTexto,
+  lerPlanilhaFull, dataDaPlanilha, cdDoTexto, conferirLojaDaPlanilha,
   validarEnvio, envioParaForm, lerLinhasColadas, localBrtParaIso, isoParaLocalBrt,
 } from './estoqueFull.mapper'
 
@@ -155,6 +155,13 @@ describe('estoqueFull: planilha do painel', () => {
     expect(lerPlanilhaFull([['SKU', 'Qtd']]).erro).toMatch(/Código referência/)
     expect(lerPlanilhaFull([cab, ['03/12/2026 12:47:33', 'A', '', '', '', '', '', '', '1', '0', '0'], ['03/12/2026 12:47:33', 'A', '', '', '', '', '', '', '1', '0', '0']]).erro).toMatch(/duas vezes/)
     expect(lerPlanilhaFull([cab, ['03/12/2026 12:47:33', 'A', '', '', '', '', '', '', '', '0', '0']]).erro).toMatch(/ilegível/)
+  })
+
+  it('desconfia de planilha de outra loja (maioria dos SKUs fora do catálogo)', () => {
+    const catalogo = new Map([['6373', 'Tábua'], ['7701', 'Tábua'], ['6131', 'Grade']])
+    expect(conferirLojaDaPlanilha([{ sku: '6373' }, { sku: '7701' }, { sku: '9999' }], catalogo)).toEqual({ total: 3, naLoja: 2, suspeita: false })
+    expect(conferirLojaDaPlanilha([{ sku: '6373' }, { sku: '7980' }, { sku: '7602' }], catalogo)).toMatchObject({ naLoja: 1, suspeita: true })
+    expect(conferirLojaDaPlanilha([{ sku: '7980' }], new Map()).suspeita).toBe(false)
   })
 
   it('datas e CD', () => {
