@@ -27,6 +27,7 @@ describe('telas do Estoque Full renderizam com dado real, nulo e vazio', () => {
     expect(html).toContain('Produto 7980')
     expect(html).toContain('Deveria ter')
     expect(html).toContain('40 em 01/12/26 − 5 vendidas')
+    expect(html).toContain('1 bloqueada(s) desde 03/12/26')
     expect(l.extrato.map((e) => e.tipo)).toEqual(['foto', 'venda', 'ajuste', 'foto'])
   })
 

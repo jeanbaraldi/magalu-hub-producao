@@ -6,6 +6,15 @@ import DivergenciaBadge from './DivergenciaBadge'
 
 const dia = (iso) => (iso ? dataHora(iso).split(/[ ,]/)[0] : '—')
 
+// Unidade presa (bloqueada ou em transferência entre CDs) e desde qual planilha: base para cobrar a Magalu.
+function Parado({ qtd, rotulo, desde }) {
+  return (
+    <span className="block text-[11px] text-amber-700" title="Data da primeira planilha em que apareceu, sem interrupção até hoje">
+      {inteiro(qtd)} {rotulo}{desde ? ` desde ${desde.primeiraPlanilha ? 'antes de ' : ''}${dia(desde.quando)}` : ''}
+    </span>
+  )
+}
+
 /** "17 que sobrava + 60 que chegou − 2 vendidas": a conta escrita, do jeito que a equipe confere. */
 function ContaCorrida({ c, temEnvio }) {
   const partes = [`${inteiro(c.tinha)} ${temEnvio ? 'que sobrava' : `em ${dia(c.desde)}`}`]
@@ -75,11 +84,8 @@ export default function EstoqueFullTabela({ linhas, loading, pageSize, onAbrir, 
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums">
                     <span className="text-base font-bold">{inteiro(l.informado)}</span>
-                    {(l.bloqueado > 0 || l.emTransito > 0) && (
-                      <span className="block text-[11px] text-slate-500">
-                        {[l.bloqueado > 0 && `${l.bloqueado} bloq.`, l.emTransito > 0 && `${l.emTransito} em transferência`].filter(Boolean).join(' · ')}
-                      </span>
-                    )}
+                    {l.bloqueado > 0 && <Parado qtd={l.bloqueado} rotulo="bloqueada(s)" desde={l.bloqueadoDesde} />}
+                    {l.emTransito > 0 && <Parado qtd={l.emTransito} rotulo="em transferência" desde={l.transitoDesde} />}
                   </td>
                   <td className="px-4 py-3 text-right" title={l.motivo ?? undefined}><DivergenciaBadge valor={l.divergencia} /></td>
                 </tr>

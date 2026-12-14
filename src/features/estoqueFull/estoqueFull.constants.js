@@ -8,6 +8,7 @@ export const ABAS_ANUNCIOS = [
 export const FILTROS_FULL = [
   { value: 'ativos', label: 'Ativos' },
   { value: 'divergencia', label: 'Com diferença' },
+  { value: 'cobrar', label: 'Bloqueado / em transferência' },
   { value: 'todos', label: 'Todos da planilha' },
 ]
 

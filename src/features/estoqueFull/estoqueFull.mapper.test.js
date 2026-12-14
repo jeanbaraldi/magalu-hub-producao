@@ -97,6 +97,20 @@ describe('estoqueFull: conta entre fotos', () => {
     expect(r.linhas[0]).toMatchObject({ informado: 98, esperado: 98, divergencia: 0, emTransito: 8 })
   })
 
+  it('bloqueado e em transferência: desde qual planilha, e o filtro para cobrar', () => {
+    const T1 = '2026-12-02T12:00:00.000Z'
+    const r = montarEstoqueFull({
+      fotos: [foto('f0', T0, [['A', 5, 0, 8], ['B', 5, 2]]), foto('f1', T1, [['A', 5, 0, 8], ['B', 5]]), foto('f2', T2, [['A', 5, 1, 8], ['B', 5, 2], ['C', 5]])],
+      envios: [], pedidos: [], agora: AGORA,
+    })
+    const por = Object.fromEntries(r.linhas.map((l) => [l.sku, l]))
+    expect(por.A.transitoDesde).toEqual({ quando: T0, primeiraPlanilha: true })
+    expect(por.A.bloqueadoDesde).toEqual({ quando: T2, primeiraPlanilha: false })
+    expect(por.B.bloqueadoDesde).toEqual({ quando: T2, primeiraPlanilha: false })
+    expect(por.C.bloqueadoDesde).toBeNull()
+    expect(filtrarEstoqueFull(r.linhas, { filtro: 'cobrar' }).map((l) => l.sku).sort()).toEqual(['A', 'B'])
+  })
+
   it('a diferença aparece no intervalo entre as fotos em que surgiu', () => {
     const r = montarEstoqueFull({
       fotos: [foto('f0', T0, [['A', 10]]), foto('f1', T1, [['A', 9]]), foto('f2', T2, [['A', 7]])],

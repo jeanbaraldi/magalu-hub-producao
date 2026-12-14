@@ -132,6 +132,18 @@ export function conferirLojaDaPlanilha(itens, catalogo) {
   return { total, naLoja, suspeita }
 }
 
+/**
+ * Desde quando o campo (bloqueado, emTransito) está > 0 nas planilhas do SKU, sem interrupção até a
+ * última. `{ quando, primeiraPlanilha }`: com primeiraPlanilha, já estava assim na 1ª planilha
+ * (pode ser de antes). null se a última planilha não tem nada nesse campo.
+ */
+export function desdeQuando(serie, campo) {
+  let i = serie.length - 1
+  if (i < 0 || !(serie[i][campo] > 0)) return null
+  while (i > 0 && serie[i - 1][campo] > 0) i--
+  return { quando: serie[i].lidoEm, primeiraPlanilha: i === 0 }
+}
+
 /** Foto do banco -> { id, lidoEm, arquivo, itens } (itens com saldo = à venda + bloqueado + em trânsito).
  * "Em trânsito" na planilha é transferência entre CDs do Full (confirmado pelo dono em 14/12/2026):
  * a unidade saiu do "À venda" de um CD e ainda não entrou no do outro, mas segue no Full. Sem contar,
@@ -345,6 +357,9 @@ export function montarEstoqueFull({ fotos, envios, pedidos, titulos = new Map(),
       aVenda: ultima?.aVenda ?? null,
       bloqueado: ultima?.bloqueado ?? null,
       emTransito: ultima?.emTransito ?? null,
+      // Para cobrar a Magalu: desde qual planilha a quantidade está > 0 sem interrupção.
+      bloqueadoDesde: desdeQuando(serie, 'bloqueado'),
+      transitoDesde: desdeQuando(serie, 'emTransito'),
       venda30dMagalu: ultima?.venda30d ?? null,
       vendido30d: saidas ? (v30.semQtd ? null : v30.unidades) : null,
       emRetorno30d: saidas ? retornos30.unidades : null,
@@ -476,6 +491,7 @@ export function filtrarEstoqueFull(linhas, { filtro = 'ativos', busca = '' } = {
   if (q) {
     return linhas.filter((l) => norm(l.sku).includes(q) || norm(l.titulo).includes(q) || norm(l.codigoMagalu).includes(q))
   }
+  if (filtro === 'cobrar') return linhas.filter((l) => l.naUltimaFoto && (l.bloqueado > 0 || l.emTransito > 0))
   if (filtro === 'divergencia') return linhas.filter((l) => l.divergencia != null && l.divergencia !== 0)
   if (filtro === 'ativos') return linhas.filter((l) => !l.parado)
   return linhas
