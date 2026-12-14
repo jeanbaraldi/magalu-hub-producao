@@ -18,7 +18,11 @@ export default function FotosBarra({ fotos, ultimaFoto, onSubir, onExcluir }) {
     if (!arquivo) return
     setEstado({ enviando: true, msg: null, erro: null })
     try {
-      const r = await onSubir(arquivo)
+      let r = await onSubir(arquivo)
+      if (r?.confirmar) {
+        if (!window.confirm(r.confirmar)) { setEstado({ enviando: false, msg: null, erro: 'Planilha não gravada: confira a loja selecionada no topo.' }); return }
+        r = await onSubir(arquivo, { forcar: true })
+      }
       setEstado({ enviando: false, erro: null, msg: r ? `Foto de ${dataHora(r.lidoEm)} gravada: ${r.skus} SKUs.` : null })
     } catch (err) {
       setEstado({ enviando: false, msg: null, erro: err.message })
@@ -33,7 +37,7 @@ export default function FotosBarra({ fotos, ultimaFoto, onSubir, onExcluir }) {
           <h3 className="text-sm font-bold text-slate-900">Planilha do Full</h3>
           <p className="text-xs text-slate-500">
             {ultimaFoto
-              ? <>Última foto: <strong>{dataHora(ultimaFoto)}</strong> · {fotos.length} foto(s). Suba a planilha todo dia para achar a diferença no dia em que ela aparece.</>
+              ? <>Última foto: <strong>{dataHora(ultimaFoto)}</strong> · {fotos.length} foto(s). Suba a planilha todo dia, com a loja certa selecionada no topo.</>
               : 'Painel da Magalu > Fulfillment > Estoque > exportar. O saldo do Full vem dessa planilha (a API só traz o seu estoque próprio).'}
           </p>
         </div>
