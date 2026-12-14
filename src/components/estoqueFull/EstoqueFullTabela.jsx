@@ -77,7 +77,7 @@ export default function EstoqueFullTabela({ linhas, loading, pageSize, onAbrir, 
                     <span className="text-base font-bold">{inteiro(l.informado)}</span>
                     {(l.bloqueado > 0 || l.emTransito > 0) && (
                       <span className="block text-[11px] text-slate-500">
-                        {[l.bloqueado > 0 && `${l.bloqueado} bloq.`, l.emTransito > 0 && `${l.emTransito} em trânsito`].filter(Boolean).join(' · ')}
+                        {[l.bloqueado > 0 && `${l.bloqueado} bloq.`, l.emTransito > 0 && `${l.emTransito} em transferência`].filter(Boolean).join(' · ')}
                       </span>
                     )}
                   </td>

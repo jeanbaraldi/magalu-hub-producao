@@ -132,7 +132,10 @@ export function conferirLojaDaPlanilha(itens, catalogo) {
   return { total, naLoja, suspeita }
 }
 
-/** Foto do banco -> { id, lidoEm, arquivo, itens } (itens com saldo = à venda + bloqueado). */
+/** Foto do banco -> { id, lidoEm, arquivo, itens } (itens com saldo = à venda + bloqueado + em trânsito).
+ * "Em trânsito" na planilha é transferência entre CDs do Full (confirmado pelo dono em 14/12/2026):
+ * a unidade saiu do "À venda" de um CD e ainda não entrou no do outro, mas segue no Full. Sem contar,
+ * cada transferência viraria uma falta falsa até chegar. Célula vazia = nada em trânsito. */
 export function mapFoto(f) {
   return {
     id: f.id,
@@ -147,7 +150,7 @@ export function mapFoto(f) {
       emTransito: i.em_transito == null ? null : Number(i.em_transito),
       programado: i.programado == null ? null : Number(i.programado),
       venda30d: i.venda_30d == null ? null : Number(i.venda_30d),
-      saldo: Number(i.a_venda) + Number(i.bloqueado),
+      saldo: Number(i.a_venda) + Number(i.bloqueado) + (i.em_transito == null ? 0 : Number(i.em_transito)),
     })),
   }
 }
@@ -394,7 +397,7 @@ export function montarEstoqueFull({ fotos, envios, pedidos, titulos = new Map(),
     // Extrato: fotos, abastecimentos, vendas por dia, retornos e o que não se explica entre fotos.
     const extrato = serie.map((f, i) => ({
       quando: f.lidoEm, tipo: 'foto', quantidade: f.saldo,
-      descricao: `${i === 0 ? 'Primeira foto' : 'Foto'} da planilha: ${f.aVenda} à venda${f.bloqueado ? ` + ${f.bloqueado} bloqueado` : ''}${f.emTransito ? ` · ${f.emTransito} em trânsito` : ''}`,
+      descricao: `${i === 0 ? 'Primeira foto' : 'Foto'} da planilha: ${f.aVenda} à venda${f.bloqueado ? ` + ${f.bloqueado} bloqueado` : ''}${f.emTransito ? ` + ${f.emTransito} em transferência entre CDs` : ''}`,
     }))
     for (const { envio, item } of env.linhas) {
       extrato.push({ quando: envio.disponivelEm, tipo: 'envio', quantidade: item.disponivel,

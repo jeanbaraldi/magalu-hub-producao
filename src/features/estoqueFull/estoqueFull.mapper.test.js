@@ -89,6 +89,14 @@ describe('estoqueFull: conta entre fotos', () => {
     expect(r.linhas[0].alerta).toMatch(/abastecimento/)
   })
 
+  it('em trânsito é transferência entre CDs: segue no saldo, sem falta falsa', () => {
+    const r = montarEstoqueFull({
+      fotos: [foto('f0', T0, [['6373', 97, 1]]), foto('f2', T2, [['6373', 89, 1, 8]])],
+      envios: [], pedidos: [], agora: AGORA,
+    })
+    expect(r.linhas[0]).toMatchObject({ informado: 98, esperado: 98, divergencia: 0, emTransito: 8 })
+  })
+
   it('a diferença aparece no intervalo entre as fotos em que surgiu', () => {
     const r = montarEstoqueFull({
       fotos: [foto('f0', T0, [['A', 10]]), foto('f1', T1, [['A', 9]]), foto('f2', T2, [['A', 7]])],

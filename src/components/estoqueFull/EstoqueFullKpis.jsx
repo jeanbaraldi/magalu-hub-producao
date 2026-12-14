@@ -4,7 +4,7 @@ import { inteiro } from '../magalu/formatos'
 
 export default function EstoqueFullKpis({ resumo, loading }) {
   const v = (x) => (loading ? '…' : x)
-  const partes = [resumo.bloqueado ? `${inteiro(resumo.bloqueado)} bloqueado` : null, resumo.emTransito ? `${inteiro(resumo.emTransito)} em trânsito` : null].filter(Boolean)
+  const partes = [resumo.bloqueado ? `${inteiro(resumo.bloqueado)} bloqueado` : null, resumo.emTransito ? `${inteiro(resumo.emTransito)} em transferência` : null].filter(Boolean)
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
       <MetricCard

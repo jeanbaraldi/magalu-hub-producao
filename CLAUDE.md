@@ -48,7 +48,8 @@ em `api.magalu.com`. `GET /seller/v1/logistics/warehouses` só traz o depósito 
   no navegador por `src/lib/xlsx.js`, sem dependência). Cada upload é uma FOTO (`full_fotos` +
   `full_foto_itens`, RPC `salvar_foto_full`; mesma "Última atualização" substitui). Colunas: Código
   referência (= SKU), Código Magalu, À venda, Bloqueado, Em trânsito, Programado, Venda 30 dias.
-  Saldo = À venda + Bloqueado. 1ª foto: 03/12/2026 12:47 (loja GENPUB.199c, 48 SKUs, 261 un.).
+  Saldo = À venda + Bloqueado + Em trânsito ("em trânsito" é transferência entre CDs, confirmado pelo dono
+  em 14/12/2026: segue no Full; sem somar, cada transferência viraria falta falsa). 1ª foto: 03/12/2026 12:47 (loja GENPUB.199c, 48 SKUs, 261 un.).
 - **Vendas do Full vêm dos pedidos**: entrega com `shipping.provider.extras.is_fulfillment = true`
   (`logistic_network.id = fulfillment`); o CD está em `branch.external_id` (300, 991, 2900, 1500…).
   Entrega do estoque próprio vem como `postagem`. Cancelada antes de sair não conta; cancelada depois
