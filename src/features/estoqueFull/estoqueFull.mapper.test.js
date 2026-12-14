@@ -62,6 +62,33 @@ describe('estoqueFull: conta entre fotos', () => {
     expect(l.extrato.map((e) => e.tipo)).toEqual(['foto', 'venda', 'envio', 'venda', 'foto'])
   })
 
+  it('saldo corrido: sobra antes do último abastecimento + o que chegou − vendas depois', () => {
+    const r = montarEstoqueFull({
+      fotos: [foto('f0', T0, [['7980', 20]]), foto('f2', T2, [['7980', 72, 3]])],
+      envios: [envio('258876', '2026-12-02T12:00:00.000Z', [{ sku: '7980', quantidade: 60, disponivel: 60 }])],
+      pedidos: [
+        pedido('1', '2026-12-01T18:00:00.000Z', [entrega('7980', 3)]),
+        pedido('2', '2026-12-02T20:00:00.000Z', [entrega('7980', 2)]),
+      ],
+      agora: AGORA,
+    })
+    const l = r.linhas[0]
+    expect(l.corrido).toEqual({ tinha: 17, entrou: 60, outrosEnvios: 0, vendido: 2, desde: '2026-12-02T12:00:00.000Z' })
+    expect(l.corrido.tinha + l.corrido.entrou + l.corrido.outrosEnvios - l.corrido.vendido).toBe(l.esperado)
+    expect(l.ultimoAbastecimento).toMatchObject({ quantidade: 60, codigo: '258876', cd: '300' })
+  })
+
+  it('vendeu mais do que tinha: avisa que falta abastecimento lançado', () => {
+    const r = montarEstoqueFull({
+      fotos: [foto('f0', T0, [['A', 1]]), foto('f2', T2, [['A', 14]])],
+      envios: [],
+      pedidos: [pedido('1', '2026-12-02T18:00:00.000Z', [entrega('A', 2)])],
+      agora: AGORA,
+    })
+    expect(r.linhas[0]).toMatchObject({ esperado: -1, divergencia: 15, corrido: { tinha: 1, entrou: 0, vendido: 2 } })
+    expect(r.linhas[0].alerta).toMatch(/abastecimento/)
+  })
+
   it('a diferença aparece no intervalo entre as fotos em que surgiu', () => {
     const r = montarEstoqueFull({
       fotos: [foto('f0', T0, [['A', 10]]), foto('f1', T1, [['A', 9]]), foto('f2', T2, [['A', 7]])],

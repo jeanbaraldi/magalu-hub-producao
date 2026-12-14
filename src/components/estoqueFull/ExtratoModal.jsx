@@ -27,7 +27,7 @@ export default function ExtratoModal({ linha, onClose }) {
       <Modal.Header icon={ScrollText} iconColor="text-white" title={linha.titulo ?? linha.sku} subtitle={`SKU ${linha.sku}${linha.codigoMagalu ? ` · Magalu ${linha.codigoMagalu}` : ''} · extrato do Full`} onClose={onClose} />
       <Modal.Body className="space-y-4">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-          <Caixa titulo="Esperado" valor={inteiro(linha.esperado)} />
+          <Caixa titulo="Deveria ter" valor={inteiro(linha.esperado)} />
           <Caixa titulo="No Full (planilha)" valor={inteiro(linha.informado)} />
           <Caixa titulo="Diferença" valor={<DivergenciaBadge valor={linha.divergencia} />} />
           <Caixa titulo="Em abastecimento" valor={inteiro(linha.emAndamento)} />
@@ -52,7 +52,8 @@ export default function ExtratoModal({ linha, onClose }) {
           </ol>
         )}
         <p className="text-xs text-slate-400">
-          Esperado = 1ª foto + abastecimentos disponibilizados − vendas que saíram do Full. No Full = “À venda” + “Bloqueado” da planilha.
+          Deveria ter = sobra calculada + cada abastecimento quando fica disponível − vendas que saíram do Full, desde a 1ª planilha.
+          A sobra é sempre a calculada, nunca o número da Magalu: unidade perdida não some da conta. No Full = “À venda” + “Bloqueado”.
           Venda do seu estoque próprio não entra. Pedido cancelado depois de despachado volta ao CD e não conta como venda.
           “Sem explicação” mostra entre quais planilhas a diferença apareceu.
         </p>

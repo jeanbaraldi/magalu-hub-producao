@@ -310,8 +310,16 @@ export function montarEstoqueFull({ fotos, envios, pedidos, titulos = new Map(),
       .sort((a, b) => b.unidades - a.unidades)
     const retornos30 = somar(retornos, desde30, agoraIso)
 
+    const ultimoLiberado = enviosSku.filter((e) => e.liberado)
+      .sort((a, b) => ms(b.disponivelEm) - ms(a.disponivelEm))[0] ?? null
+    const itemUltimo = ultimoLiberado?.itens.find((i) => i.sku === sku) ?? null
     const linha = {
       sku,
+      ultimoAbastecimento: ultimoLiberado
+        ? { quando: ultimoLiberado.disponivelEm, quantidade: itemUltimo?.disponivel ?? null, codigo: ultimoLiberado.codigo, cd: ultimoLiberado.cd }
+        : null,
+      corrido: null,
+      alerta: null,
       titulo: titulos.get(sku) ?? ultima?.titulo ?? enviosSku.flatMap((e) => e.itens).find((i) => i.sku === sku && i.titulo)?.titulo ?? null,
       codigoMagalu: ultima?.codigoMagalu ?? null,
       fotos: serie.length,
@@ -350,6 +358,25 @@ export function montarEstoqueFull({ fotos, envios, pedidos, titulos = new Map(),
     if (!linha.motivo) {
       linha.esperado = base.saldo + env.unidades - vend.unidades
       linha.divergencia = ultima.saldo - linha.esperado
+      // Saldo corrido, como a equipe confere: a SOBRA calculada antes do último abastecimento
+      // (nunca o número da Magalu: perda antiga não some) + o que chegou − vendas depois dele.
+      const ult = env.linhas.filter((x) => x.item.disponivel != null)
+        .sort((a, b) => ms(b.envio.disponivelEm) - ms(a.envio.disponivelEm))[0]
+      if (ult) {
+        const corte = ult.envio.disponivelEm
+        const enviosAte = somaEnvios(envios, sku, base.lidoEm, corte).unidades
+        const vendidoAte = somar(vendas, base.lidoEm, corte).unidades
+        linha.corrido = {
+          tinha: base.saldo + enviosAte - ult.item.disponivel - vendidoAte,
+          entrou: ult.item.disponivel,
+          outrosEnvios: env.unidades - enviosAte,
+          vendido: vend.unidades - vendidoAte,
+          desde: corte,
+        }
+      } else {
+        linha.corrido = { tinha: base.saldo, entrou: 0, outrosEnvios: 0, vendido: vend.unidades, desde: base.lidoEm }
+      }
+      if (linha.esperado < 0) linha.alerta = 'Vendeu mais do que a conta tinha: falta lançar algum abastecimento?'
     }
 
     // Extrato: fotos, abastecimentos, vendas por dia, retornos e o que não se explica entre fotos.

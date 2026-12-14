@@ -57,6 +57,10 @@ em `api.magalu.com`. `GET /seller/v1/logistics/warehouses` só traz o depósito 
   "Estoque disponível") − vendas do Full; diferença = última foto − esperado. Entre cada par de fotos o
   que sobra vira "sem explicação" no extrato. Só uma foto = sem diferença (null). CD que vende um SKU
   sem abastecimento lançado para ele = recebeu por transferência.
+- **Tela = saldo corrido** (14/12/2026, pedido do dono): Produto · Último abastecimento (data e
+  quantidade) · Deveria ter (com a conta escrita: "sobra + o que chegou − vendidas") · No Full hoje
+  (última planilha) · Diferença. A sobra é a CALCULADA antes do último abastecimento (`linha.corrido`),
+  nunca o número da Magalu, para perda antiga não sumir. Deveria ter < 0 = falta lançar abastecimento.
 - Abastecimentos continuam lançados à mão (`full_envios`, RPC `salvar_envio_full`); "CD de destino"
   vale pelo número.
 - `stock_branches`/`stock_movements` (migration `20261203120000`) seguem gravadas pelo sync, mas a tela
