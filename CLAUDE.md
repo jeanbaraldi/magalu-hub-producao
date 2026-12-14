@@ -62,6 +62,9 @@ em `api.magalu.com`. `GET /seller/v1/logistics/warehouses` só traz o depósito 
   quantidade) · Deveria ter (com a conta escrita: "sobra + o que chegou − vendidas") · No Full hoje
   (última planilha) · Diferença. A sobra é a CALCULADA antes do último abastecimento (`linha.corrido`),
   nunca o número da Magalu, para perda antiga não sumir. Deveria ter < 0 = falta lançar abastecimento.
+- **Bloqueado e em transferência com data** (14/12/2026, para cobrar a Magalu): "No Full hoje" mostra cada um
+  com a data da 1ª planilha em que aparece sem interrupção (`desdeQuando`; "antes de" se já estava na 1ª).
+  Filtro "Bloqueado / em transferência" lista só esses SKUs.
 - ⚠️ **Planilha na loja errada** (14/12/2026): a de uma loja foi subida nas duas (a planilha não diz a
   loja). O upload confere os SKUs com o catálogo da loja selecionada (`conferirLojaDaPlanilha`): menos
   da metade no catálogo pede confirmação. Abastecimentos de jul–dez/2026 das duas lojas lançados pelos

@@ -10,7 +10,7 @@ const dia = (iso) => (iso ? dataHora(iso).split(/[ ,]/)[0] : '—')
 function Parado({ qtd, rotulo, desde }) {
   return (
     <span className="block text-[11px] text-amber-700" title="Data da primeira planilha em que apareceu, sem interrupção até hoje">
-      {inteiro(qtd)} {rotulo}{desde ? ` desde ${desde.primeiraPlanilha ? 'antes de ' : ''}${dia(desde.quando)}` : ''}
+      {`${inteiro(qtd)} ${rotulo}${desde ? ` desde ${desde.primeiraPlanilha ? 'antes de ' : ''}${dia(desde.quando)}` : ''}`}
     </span>
   )
 }
